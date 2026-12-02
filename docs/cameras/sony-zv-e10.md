@@ -33,4 +33,6 @@ All menus are buttons + wheel; the ZV-E10 menu is not touch.
 | Battery | 0% with a dummy battery (no level reported) |
 | Session hang | after an aborted session the camera resets new connections until power-cycled. Always CloseSession |
 | 0x9280/0x9281 | sent by libgphoto2 over PTP/IP; the ZV-E10 hangs on it — don't send |
-| Not available | focus drive over USB (Manual Focus Adjust range 0–0), date/time set (0xD223 accepted, ignored). Over Wi-Fi the camera lists 0xD2D1/0xD2D7/0xD2D8 (focus) — untested |
+| Live view | GetObject 0xFFFFC002 → JPEG 1024×680 (~125 KB, starts at FF D8); also HTTP on port 60152 (URL in the property list) |
+| Focus drive | not working with Sigma 16mm F1.4: over Wi-Fi 0xD2D1 (±7, i16) and 0xD2D7/0xD2D8 (press 2/1) are listed and answered OK/busy, but the lens doesn't move (live view unchanged). Over USB 0xD2D1 range is 0–0. Untested with a Sony lens |
+| Not available | date/time set (0xD223 accepted, ignored) |
