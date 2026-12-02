@@ -1,0 +1,36 @@
+# Sony ZV-E10 (first generation)
+
+Driver: `drivers/sony/` (Wi-Fi PTP/IP, Sony SDIO protocol 3.00). Tested with firmware 2.0x, Sigma 16mm F1.4 DC DN.
+
+## Camera setup (once)
+
+All menus are buttons + wheel; the ZV-E10 menu is not touch.
+
+1. **Network → Ctrl w/ Smartphone → Off.** While it is on, the USB/PC-remote items are greyed out.
+2. **Network → PC Remote Function → PC Remote: On**, connection method **Wi-Fi Access Point**.
+3. **Network → Wi-Fi Settings → Access Point Set.**: join the controller's Wi-Fi (or your home Wi-Fi for development).
+   "Priority connection: On".
+4. **PC Remote Function → Still Img. Save Dest.: PC+Camera**, **Save Image Size (PC): 2M**.
+   The card gets the original (RAW+JPEG), the controller gets a 1616×1080 JPEG (~250 KB) for analysis.
+5. **Pairing**: PC Remote Function → Pairing, then connect from the controller with its GUID and confirm on the camera.
+   The camera remembers the GUID; later connections need no pairing. Reportedly Sony keeps only one pairing
+   (reset = factory reset), so keep the GUID file. Alternative: "connect without pairing" in the same menu.
+6. Set the date/time by hand (it resets to 2021-01-01 when the clock battery is empty).
+7. Shoot in **M** with **MF**: in AF the camera refuses to fire when focus can't lock (night sky).
+
+## Protocol notes
+
+| What | ZV-E10 behaviour |
+|---|---|
+| Handshake | SDIOConnect 1, 2 → GetExtDeviceInfo(0x12C, 1) → SDIOConnect 3 → PriorityMode (0xD25A) = 1 |
+| Protocol 2.00 (asked with 0xC8) | no value lists; ISO/shutter only ±1 step via 0x9207, a step lands 0.3–3 s later and a step sent meanwhile is lost |
+| Protocol 3.00 (asked with 0x12C) | value lists for ISO, shutter, aperture; set directly via 0x9205 in ~0.3–1.5 s. ±1 steps answer 0x2019 (busy) |
+| Property list (0x9209) | protocol 3.00 enums carry two lists: all values, then currently settable |
+| Shutter value | `(numerator << 16) \| denominator`, 0 = Bulb. 1/250 = 0x000100FA, 10" = 0x0064000A |
+| ISO value | ISO number; 0xFFFFFF = Auto; high byte = multi-frame NR flags |
+| Capture | ignored for ~3 s after the session opens (libgphoto2 waits too). Press: 0xD2C1 = 2, 0xD2C2 = 2; release: 1, 1 (u16 via 0x9207). Image ready when 0xD215 has bit 0x8000 → GetObject 0xFFFFC001 |
+| Bulb | hold 0xD2C2 = 2 for the exposure. EXIF records a nominal "1 s" |
+| Battery | 0% with a dummy battery (no level reported) |
+| Session hang | after an aborted session the camera resets new connections until power-cycled. Always CloseSession |
+| 0x9280/0x9281 | sent by libgphoto2 over PTP/IP; the ZV-E10 hangs on it — don't send |
+| Not available | focus drive over USB (Manual Focus Adjust range 0–0), date/time set (0xD223 accepted, ignored). Over Wi-Fi the camera lists 0xD2D1/0xD2D7/0xD2D8 (focus) — untested |

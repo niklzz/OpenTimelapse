@@ -1,0 +1,5 @@
+build/
+# local experiments; ptpip_guid.txt is the camera pairing identity
+v01_out/
+__pycache__/
+.DS_Store
