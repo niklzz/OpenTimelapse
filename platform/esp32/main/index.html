@@ -31,6 +31,12 @@
 <label id="bulbrow" hidden>Bulb exposure, s <input id="bulb" type="number" value="10" min="1" inputmode="numeric"></label>
 <button id="shot">Test shot</button>
 <p id="msg"></p>
+<h2>Timelapse</h2>
+<label>Interval, s <input id="every" type="number" value="10" min="1" step="any" inputmode="decimal"></label>
+<label>Frames <input id="count" type="number" value="360" min="1" inputmode="numeric"></label>
+<p class="note" id="plan"></p>
+<button id="go">Start timelapse</button>
+<p id="lapse"></p>
 <img id="frame" alt="">
 <h2>Network</h2>
 <p class="note">Pick which device is the camera. The box remembers its MAC, so the camera is found whatever IP it gets.</p>
@@ -59,6 +65,7 @@ async function call(path, label) {
   } finally {
     busy = false;
     document.querySelectorAll("select,button").forEach(e => e.disabled = false);
+    $("shot").disabled = !!lapse.running;
   }
 }
 
@@ -102,6 +109,41 @@ $("shot").onclick = async () => {
   if (j && j.ok) $("frame").src = "/frame.jpg?" + Date.now();
 };
 
+// ---- timelapse: the box shoots on its own; the page starts, stops and watches ----
+const hm = s => `${Math.floor(s / 3600)} h ${Math.round(s % 3600 / 60)} min`;
+const clock = s => new Date(Date.now() + s * 1000).toTimeString().slice(0, 5);
+function plan() {
+  const every = +$("every").value, n = +$("count").value;
+  $("plan").textContent = every > 0 && n > 0 ? `${hm(every * n)} of shooting → ${(n / 24).toFixed(0)} s of video at 24 fps` : "";
+}
+$("every").oninput = $("count").oninput = plan;
+plan();
+
+let lapse = { running: 0, done: -1 };
+function showLapse(j) {
+  if (!j.ok) { $("lapse").textContent = j.error; return; }
+  if (j.done != lapse.done && j.done > 0) $("frame").src = "/frame.jpg?" + j.done;  // newest frame
+  lapse = j;
+  $("go").textContent = j.running ? "Stop timelapse" : "Start timelapse";
+  $("every").disabled = $("count").disabled = $("shot").disabled = !!j.running;
+  if (j.running) {
+    $("every").value = j.interval; $("count").value = j.frames; plan();
+    const left = (j.frames - j.done - 1) * j.interval + j.next;
+    $("lapse").textContent = `Shooting ${j.done} / ${j.frames} · next in ${Math.ceil(j.next)} s · ends ≈ ${clock(left)}` +
+      (j.fails ? ` · ${j.fails} failed` : "") + (j.error ? ` — last error: ${j.error}` : "");
+  } else {
+    $("lapse").textContent = j.done && j.done >= j.frames ? `Done: ${j.done} frames` + (j.fails ? `, ${j.fails} failed` : "")
+      : j.done ? `Stopped at ${j.done} / ${j.frames}` : "";
+  }
+}
+const loadLapse = async () => { try { showLapse(await (await fetch("/api/lapse", { cache: "no-store" })).json()); } catch (e) {} };
+$("go").onclick = async () => {
+  if (lapse.running && !confirm("Stop the timelapse?")) return;
+  const bulb = $("shutter").value == "bulb" ? +$("bulb").value : 0;
+  const v = lapse.running ? "stop" : `${+$("every").value},${Math.round(+$("count").value)},${bulb}`;
+  showLapse(await (await fetch("/api/lapse?v=" + v, { method: "POST" })).json());
+};
+
 // who is on the box's Wi-Fi; a radio picks the camera (saved on the box by MAC)
 function showClients(j) {
   const box = $("clients");
@@ -130,8 +172,8 @@ const loadClients = async () => {
 };
 
 fetch("/api/time?v=" + Date.now(), { method: "POST" });  // the box has no clock of its own
-loadClients();
-setInterval(loadClients, 3000);  // no camera traffic, so also inside the iOS "log in" sheet
+loadClients(); loadLapse();
+setInterval(() => { loadClients(); loadLapse(); }, 3000);  // no camera traffic, so also inside the iOS "log in" sheet
 call("state", "looking for the camera…");
 setInterval(() => { if (!busy && !document.hidden) call("state"); }, 5000);
 </script>

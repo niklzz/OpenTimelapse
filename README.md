@@ -6,7 +6,8 @@ Pick a mode on your phone, get a pre-flight check (RAW, MF, card, battery, expos
 Status: camera driver for Sony ZV-E10 works from a Mac (connect, read state, set ISO/shutter, capture + download
 a reduced JPEG, Bulb). ESP32-S3 firmware: Wi-Fi access point for the camera and a phone page (state, ISO, shutter, test shot),
 same driver, tested with the camera; on connect it puts the camera into still M, MF, RAW+JPEG, PC+card saving, 2M for PC.
-Timelapse logic: not yet.
+Interval timelapse runs on the box by itself (the phone can leave) and goes on after a power loss.
+Auto exposure / holy grail: not yet.
 
 ## Layout
 
@@ -50,7 +51,12 @@ The box starts a Wi-Fi network `OpenTimelapse` (password `00000001`, test defaul
 join it with a phone: the page opens by itself (captive portal; or `http://192.168.4.1`): camera state, ISO, shutter,
 test shot; the page also sets the box clock. Pick the camera in the device list once: the box remembers its MAC
 (until then, the camera is the client that never opened the page). Same actions in the USB console:
-`info`, `iso 3200`, `shutter 1/250`, `capture [bulb_s]`, `clients`, `camera <mac|none>`, `mem`.
+`info`, `iso 3200`, `shutter 1/250`, `capture [bulb_s]`, `clients`, `camera <mac|none>`,
+`lapse <interval_s> <frames> [bulb_s]` / `lapse stop` / `lapse`, `mem`.
+
+Timelapse: set interval and frame count on the page, start, walk away. The box shoots on its own, start to start;
+a failed slot is retried on the next one (with a fresh camera session). The run is kept in NVS, so after a power loss
+the box goes on where it stopped. Come back with the phone to see progress and the latest frame.
 
 ## Adding a camera
 

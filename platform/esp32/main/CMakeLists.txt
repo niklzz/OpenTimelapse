@@ -2,7 +2,7 @@ set(drv ${CMAKE_CURRENT_LIST_DIR}/../../../drivers)
 idf_component_register(SRCS main.cpp ${drv}/ptpip/ptpip.cpp ${drv}/sony/sony.cpp
                        INCLUDE_DIRS ${drv}
                        EMBED_TXTFILES index.html
-                       PRIV_REQUIRES esp_wifi esp_netif esp_event esp_http_server nvs_flash esp_driver_usb_serial_jtag)
+                       PRIV_REQUIRES esp_wifi esp_netif esp_event esp_http_server nvs_flash esp_driver_usb_serial_jtag esp_timer)
 
 # Pairing identity, same file as the host CLI: the camera remembers one GUID, so the box must reuse it.
 if(DEFINED ENV{LAPSE_GUID_FILE})
