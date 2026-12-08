@@ -23,6 +23,11 @@
   #clients label { display: flex; align-items: center; gap: 10px; color: #d33; font-family: ui-monospace, monospace; font-size: 14px; }
   #clients input { width: auto; margin: 0; accent-color: #d33; }
   .note { color: #822; font-size: 14px; }
+  #check { position: fixed; inset: 0; background: #000e; padding: 24px; overflow: auto; }
+  #check div { border: 2px solid #f44; border-radius: 10px; padding: 18px; max-width: 520px; margin: 10vh auto 0; }
+  #check h2 { font-size: 22px; margin: 0 0 12px; color: #f66; }
+  #check ul { margin: 0 0 18px; padding-left: 20px; font-size: 18px; line-height: 1.5; }
+  #check button + button { background: #110000; }
 </style>
 <h1>OpenTimelapse</h1>
 <dl id="state"><dt>Camera</dt><dd>…</dd></dl>
@@ -37,6 +42,12 @@
 <p class="note" id="plan"></p>
 <button id="go">Start timelapse</button>
 <p id="lapse"></p>
+<section id="check" hidden><div>
+  <h2 id="checkTitle"></h2>
+  <ul id="checkList"></ul>
+  <button id="checkYes"></button>
+  <button id="checkNo"></button>
+</div></section>
 <img id="frame" alt="">
 <h2>Network</h2>
 <p class="note">Pick which device is the camera. The box remembers its MAC, so the camera is found whatever IP it gets.</p>
@@ -69,7 +80,9 @@ async function call(path, label) {
   }
 }
 
+let cam = null;  // last camera state, for the pre-start check
 function show(j) {
+  cam = j;
   const rows = [
     ["Camera", j.camera],
     ["Mode", j.manual ? "M" : "not M — set the dial to M", !j.manual],
@@ -137,11 +150,49 @@ function showLapse(j) {
   }
 }
 const loadLapse = async () => { try { showLapse(await (await fetch("/api/lapse", { cache: "no-store" })).json()); } catch (e) {} };
+const sendLapse = async v => showLapse(await (await fetch("/api/lapse?v=" + v, { method: "POST" })).json());
+
+// Pre-start check: warns, never blocks. Problems -> big banner -> "Start anyway" -> "Sure?" -> start.
+function problems(j, frames, seconds) {
+  if (!j || !j.ok) return ["Camera not reachable" + (j && j.error ? `: ${j.error}` : "") + " — the box will keep trying."];
+  const p = [];
+  if (j.shots >= 0 && j.shots < frames)
+    p.push(`Card: room for about ${j.shots} frames, you asked for ${frames}. It fills up after ≈ ${hm(j.shots / frames * seconds)}.`);
+  if (j.battery >= 0 && j.battery < 30)
+    p.push(`Camera battery ${j.battery}% for ${hm(seconds)} of shooting. Ignore this if the camera runs from USB power / a power bank.`);
+  if (!j.manual) p.push("Camera is not in M: exposure will drift between frames.");
+  if (!j.mf) p.push("Camera is in AF: in the dark it won't fire. Switch to MF.");
+  if (!j.raw) p.push("RAW is off: only JPEG goes to the card.");
+  return p;
+}
+function ask(title, list, yes, no) {
+  return new Promise(done => {
+    $("checkTitle").textContent = title;
+    $("checkList").replaceChildren(...list.map(t => Object.assign(document.createElement("li"), { textContent: t })));
+    $("checkList").hidden = !list.length;
+    $("checkYes").textContent = yes;
+    $("checkNo").textContent = no;
+    $("check").hidden = false;
+    $("checkYes").onclick = () => { $("check").hidden = true; done(true); };
+    $("checkNo").onclick = () => { $("check").hidden = true; done(false); };
+  });
+}
 $("go").onclick = async () => {
-  if (lapse.running && !confirm("Stop the timelapse?")) return;
+  if (lapse.running) {
+    if (await ask("Stop the timelapse?", [], "Yes, stop", "No, keep shooting")) sendLapse("stop");
+    return;
+  }
+  const every = +$("every").value, frames = Math.round(+$("count").value);
   const bulb = $("shutter").value == "bulb" ? +$("bulb").value : 0;
-  const v = lapse.running ? "stop" : `${+$("every").value},${Math.round(+$("count").value)},${bulb}`;
-  showLapse(await (await fetch("/api/lapse?v=" + v, { method: "POST" })).json());
+  const j = await call("state", "checking the camera…");
+  const p = problems(j || cam, frames, every * frames);
+  if (p.length) {
+    for (;;) {
+      if (!await ask("Before you start", p, "Start anyway", "Cancel")) return;
+      if (await ask("Sure? Start with these problems?", p, "Yes, start", "Back")) break;
+    }
+  }
+  sendLapse(`${every},${frames},${bulb}`);
 };
 
 // who is on the box's Wi-Fi; a radio picks the camera (saved on the box by MAC)
