@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>OpenTimelapse</title>
+<style>
+  /* dark, dim red: keeps night vision in the field */
+  body { margin: 0; padding: 16px; background: #000; color: #d33; font: 16px/1.4 system-ui, sans-serif; }
+  h1 { font-size: 20px; margin: 0 0 12px; }
+  dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 16px; margin: 0 0 16px; }
+  dt { color: #822; }
+  dd { margin: 0; }
+  .warn { color: #f66; font-weight: 600; }
+  label { display: block; margin: 0 0 10px; color: #822; }
+  select, input, button { width: 100%; box-sizing: border-box; margin-top: 4px; padding: 10px; font-size: 16px;
+    background: #110000; color: #d33; border: 1px solid #511; border-radius: 6px; }
+  button { background: #400; font-weight: 600; }
+  button:disabled { opacity: .5; }
+  #msg { min-height: 1.4em; }
+  [hidden] { display: none !important; }
+  img { width: 100%; margin-top: 12px; border-radius: 6px; filter: brightness(.6); }
+  h2 { font-size: 16px; margin: 24px 0 8px; }
+  #clients label { display: flex; align-items: center; gap: 10px; color: #d33; font-family: ui-monospace, monospace; font-size: 14px; }
+  #clients input { width: auto; margin: 0; accent-color: #d33; }
+  .note { color: #822; font-size: 14px; }
+</style>
+<h1>OpenTimelapse</h1>
+<dl id="state"><dt>Camera</dt><dd>…</dd></dl>
+<label>ISO <select id="iso"></select></label>
+<label>Shutter <select id="shutter"></select></label>
+<label id="bulbrow" hidden>Bulb exposure, s <input id="bulb" type="number" value="10" min="1" inputmode="numeric"></label>
+<button id="shot">Test shot</button>
+<p id="msg"></p>
+<img id="frame" alt="">
+<h2>Network</h2>
+<p class="note">Pick which device is the camera. The box remembers its MAC, so the camera is found whatever IP it gets.</p>
+<div id="clients"></div>
+<script>
+const $ = id => document.getElementById(id);
+const SHUTTERS = ["bulb", "30", "25", "20", "15", "13", "10", "8", "6", "5", "4", "3.2", "2.5", "2", "1.6", "1.3", "1",
+  "0.8", "0.6", "0.5", "0.4", "1/3", "1/4", "1/5", "1/6", "1/8", "1/10", "1/13", "1/15", "1/20", "1/25", "1/30", "1/40",
+  "1/50", "1/60", "1/80", "1/100", "1/125", "1/160", "1/200", "1/250", "1/320", "1/400", "1/500", "1/640", "1/800",
+  "1/1000", "1/1250", "1/1600", "1/2000", "1/2500", "1/3200", "1/4000"];
+const seconds = s => s == "bulb" ? 0 : s.includes("/") ? 1 / +s.split("/")[1] : +s;
+$("shutter").innerHTML = SHUTTERS.map(s => `<option value="${s}">${s == "bulb" ? "Bulb" : s.includes("/") ? s : s + "″"}</option>`).join("");
+
+let busy = false;
+async function call(path, label) {
+  busy = true;
+  document.querySelectorAll("select,button").forEach(e => e.disabled = true);
+  if (label) $("msg").textContent = label;
+  try {
+    const j = await (await fetch("/api/" + path, { method: "POST" })).json();
+    $("msg").textContent = j.ok ? "" : j.error;
+    if (j.ok) show(j);
+    return j;
+  } catch (e) {
+    $("msg").textContent = "box not reachable";
+  } finally {
+    busy = false;
+    document.querySelectorAll("select,button").forEach(e => e.disabled = false);
+  }
+}
+
+function show(j) {
+  const rows = [
+    ["Camera", j.camera],
+    ["Mode", j.manual ? "M" : "not M — set the dial to M", !j.manual],
+    ["Focus", j.mf ? "MF" : "AF — switch to MF, AF won't fire in the dark", !j.mf],
+    ["RAW", j.raw ? "yes" : "no", !j.raw],
+    ["Aperture", "f/" + j.aperture],
+    ["Battery", j.battery + "%", j.battery >= 0 && j.battery < 20],
+    ["Card", j.shots + " shots left", j.shots >= 0 && j.shots < 100],
+  ];
+  if (j.overheat) rows.push(["Heat", "OVERHEATING", true]);
+  const dl = $("state");
+  dl.replaceChildren();
+  for (const [k, v, warn] of rows) {
+    const dt = document.createElement("dt"), dd = document.createElement("dd");
+    dt.textContent = k;
+    dd.textContent = v;
+    if (warn) dd.className = "warn";
+    dl.append(dt, dd);
+  }
+  $("iso").replaceChildren(...[0, ...j.isos.filter(v => v > 0)].map(v => new Option(v ? v : "Auto", v ? v : "auto")));
+  $("iso").value = j.iso ? j.iso : "auto";
+  // nearest listed shutter speed
+  let best = SHUTTERS[0];
+  for (const s of SHUTTERS) {
+    const d = x => x == 0 || j.shutter == 0 ? (x == j.shutter ? 0 : 99) : Math.abs(Math.log(x / j.shutter));
+    if (d(seconds(s)) < d(seconds(best))) best = s;
+  }
+  $("shutter").value = best;
+  $("bulbrow").hidden = best != "bulb";
+}
+
+$("iso").onchange = e => call("iso?v=" + e.target.value, "setting ISO…");
+$("shutter").onchange = e => call("shutter?v=" + encodeURIComponent(e.target.value), "setting shutter…");
+$("shot").onclick = async () => {
+  const bulb = $("shutter").value == "bulb" ? +$("bulb").value : 0;
+  const j = await call("capture?v=" + bulb, "shooting…" + (bulb ? ` ${bulb} s` : ""));
+  if (j && j.ok) $("frame").src = "/frame.jpg?" + Date.now();
+};
+
+// who is on the box's Wi-Fi; a radio picks the camera (saved on the box by MAC)
+function showClients(j) {
+  const box = $("clients");
+  box.replaceChildren();
+  const row = (value, text, checked) => {
+    const l = document.createElement("label"), r = document.createElement("input");
+    r.type = "radio"; r.name = "cam"; r.value = value; r.checked = checked;
+    r.onchange = async () => {
+      const k = await (await fetch("/api/camera?v=" + value, { method: "POST" })).json();
+      if (k.ok) { showClients(k); call("state", "looking for the camera…"); }
+      else $("msg").textContent = k.error;
+    };
+    l.append(r, text);
+    box.append(l);
+  };
+  row("none", "not picked: guess (device that never opened this page)", !j.picked);
+  for (const c of j.clients)
+    row(c.mac.replaceAll(":", ""), `${c.mac}  ${c.ip == "0.0.0.0" ? "no IP yet" : c.ip}${c.me ? "  this phone" : ""}${c.camera ? "  ← camera" : ""}`, c.mac == j.picked);
+  if (j.picked && !j.clients.some(c => c.mac == j.picked))
+    row(j.picked.replaceAll(":", ""), `${j.picked}  not connected  ← camera`, true);
+  if (!j.clients.length) box.append("No devices on the box's Wi-Fi yet.");
+}
+const loadClients = async () => {
+  try { showClients(await (await fetch("/api/clients", { cache: "no-store" })).json()); }
+  catch (e) { $("clients").textContent = "device list not reachable: " + e; }
+};
+
+fetch("/api/time?v=" + Date.now(), { method: "POST" });  // the box has no clock of its own
+loadClients();
+setInterval(loadClients, 3000);  // no camera traffic, so also inside the iOS "log in" sheet
+call("state", "looking for the camera…");
+setInterval(() => { if (!busy && !document.hidden) call("state"); }, 5000);
+</script>
+</html>

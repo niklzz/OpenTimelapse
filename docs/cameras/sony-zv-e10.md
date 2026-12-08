@@ -12,11 +12,13 @@ All menus are buttons + wheel; the ZV-E10 menu is not touch.
    "Priority connection: On".
 4. **PC Remote Function → Still Img. Save Dest.: PC+Camera**, **Save Image Size (PC): 2M**.
    The card gets the original (RAW+JPEG), the controller gets a 1616×1080 JPEG (~250 KB) for analysis.
+   The driver sets both on connect (an original JPEG does not fit the ESP32's 2 MB PSRAM).
 5. **Pairing**: PC Remote Function → Pairing, then connect from the controller with its GUID and confirm on the camera.
    The camera remembers the GUID; later connections need no pairing. Reportedly Sony keeps only one pairing
    (reset = factory reset), so keep the GUID file. Alternative: "connect without pairing" in the same menu.
 6. Set the date/time by hand (it resets to 2021-01-01 when the clock battery is empty).
 7. Shoot in **M** with **MF**: in AF the camera refuses to fire when focus can't lock (night sky).
+   The driver switches there on connect, from movie mode too.
 
 ## Protocol notes
 
@@ -35,4 +37,7 @@ All menus are buttons + wheel; the ZV-E10 menu is not touch.
 | 0x9280/0x9281 | sent by libgphoto2 over PTP/IP; the ZV-E10 hangs on it — don't send |
 | Live view | GetObject 0xFFFFC002 → JPEG 1024×680 (~125 KB, starts at FF D8); also HTTP on port 60152 (URL in the property list) |
 | Focus drive | not working with Sigma 16mm F1.4: over Wi-Fi 0xD2D1 (±7, i16) and 0xD2D7/0xD2D8 (press 2/1) are listed and answered OK/busy, but the lens doesn't move (live view unchanged). Over USB 0xD2D1 range is 0–0. Untested with a Sony lens |
+| Mode / focus | 0x500E program (u32): 1 = still M; movie modes 0x7805x, S&Q 0x9805x — all settable, the ZV-E10 has no dial. 0x500A focus (u16): 1 = MF, 2 AF-S, 0x8004 AF-C. Movie → M over Wi-Fi works (tested 2026-12-08) |
+| File format | 0xD253 (u8): 1 RAW, 2 RAW+JPEG, 3 JPEG; set to RAW+JPEG on connect |
+| PC save | 0xD222 (u16) save destination: 0x01 PC, 0x10 card, 0x11 PC+card. 0xD268 (u8) PC image size: 1 original, 2 = 2M. Codes as in libgphoto2 |
 | Not available | date/time set (0xD223 accepted, ignored) |

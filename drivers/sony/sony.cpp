@@ -1,6 +1,8 @@
 #include "sony.h"
 
+#include <algorithm>
 #include <chrono>
+#include <cstdio>
 #include <cmath>
 #include <cstring>
 #include <thread>
@@ -20,6 +22,8 @@ enum : uint16_t {
     P_SHUTTER = 0xD20D, P_OBJECTS = 0xD215, P_BATTERY = 0xD218, P_ISO = 0xD21E,
     P_SHOTS_LEFT = 0xD249, P_OVERHEAT = 0xD251, P_FILE_FORMAT = 0xD253, P_PRIORITY = 0xD25A,
     P_HALF_PRESS = 0xD2C1, P_RELEASE = 0xD2C2,
+    P_SAVE_DEST = 0xD222,     // 0x01 PC only, 0x10 card only, 0x11 PC + card (libgphoto2 "capturetarget")
+    P_PC_IMAGE_SIZE = 0xD268, // 1 original, 2 = 2M
 };
 // Sony SDIO protocol: 0xC8 = "before 2020" (+/- steps only), 0x12C = "2020 and later" (absolute values)
 const uint32_t SONY_PROTOCOL_3 = 0x12C;
@@ -169,7 +173,31 @@ bool SonyCamera::connect() {
     control(OP_SET_VALUE, P_PRIORITY, 1, 1);  // remote app has priority over camera controls
     // Not sent: libgphoto2's PTP/IP 0x9280/0x9281 init -- the ZV-E10 hangs on it (tested 2026-12-03).
     connected_at_ = now_ms();
-    return refresh();
+    return refresh() && prepare();
+}
+
+// A timelapse needs still-photo M and MF (in AF the camera won't fire when focus can't lock),
+// RAW+JPEG on the card and a small 2M JPEG for us (an original JPEG does not fit the box's memory).
+// The ZV-E10 has no mode dial: movie, S&Q and auto are just values of the program property.
+bool SonyCamera::prepare() {
+    const struct { uint16_t code; int64_t want; const char* what; } need[] = {
+        {P_PROGRAM, 1, "exposure mode M"},  // set first: movie mode has its own focus settings
+        {P_FOCUS_MODE, 1, "manual focus"},
+        {P_FILE_FORMAT, 2, "RAW+JPEG"},  // 0xD253: 1 RAW, 2 RAW+JPEG, 3 JPEG (libgphoto2)
+        {P_SAVE_DEST, 0x11, "saving to PC + camera"},
+        {P_PC_IMAGE_SIZE, 2, "2M image size for PC"},
+    };
+    for (auto& n : need) {
+        if (prop(n.code) == n.want) continue;
+        auto* list = choices(n.code);
+        if (list && std::find(list->begin(), list->end(), n.want) == list->end()) {
+            char b[80];
+            snprintf(b, sizeof b, "camera does not offer %s now (current 0x%llX)", n.what, (long long)prop(n.code));
+            return fail(b);
+        }
+        if (!set_absolute(n.code, n.want, n.what)) return false;
+    }
+    return true;
 }
 
 
@@ -224,7 +252,7 @@ bool SonyCamera::read(CameraState& s) {
     s.manual_mode = prop(P_PROGRAM) == 1;
     s.manual_focus = prop(P_FOCUS_MODE) == 1;
     // protocol 2.00: compression 0x5004 has bit 0x10 for RAW; 3.00: still file format 0xD253.
-    // ponytail: D253 1=RAW 2=RAW+JPEG 3=JPEG assumed from gphoto2's order + RAW+JPEG seen as 2; verify on a JPEG-only setup
+    // D253: 1 RAW, 2 RAW+JPEG, 3 JPEG
     int64_t fmt = prop(P_FILE_FORMAT, 0);
     s.raw = fmt ? (fmt == 1 || fmt == 2) : (prop(P_COMPRESSION, 0) & 0x10) != 0;
     s.overheating = prop(P_OVERHEAT, 0) > 0;
@@ -261,10 +289,15 @@ bool SonyCamera::step_to(uint16_t code, double (*metric)(int64_t), double target
 bool SonyCamera::set_absolute(uint16_t code, int64_t target, const char* what) {
     if (!refresh()) return false;
     if (prop(code) == target) return true;
-    if (!control(OP_SET_VALUE, code, target, 4)) return fail(std::string("set ") + what);
-    for (long long end = now_ms() + 3000; now_ms() < end; sleep_ms(100)) {
-        if (!refresh()) return false;
-        if (prop(code) == target) return true;
+    int size = type_size(props_[code].type);  // the camera wants the property's own width
+    if (size <= 0) size = 4;
+    // The camera sometimes drops a set right after another change (busy): resend, up to 3 times.
+    for (int attempt = 0; attempt < 3; attempt++) {
+        if (!control(OP_SET_VALUE, code, target, size)) return fail(std::string("set ") + what);
+        for (long long end = now_ms() + 1500; now_ms() < end; sleep_ms(100)) {
+            if (!refresh()) return false;
+            if (prop(code) == target) return true;
+        }
     }
     return fail(std::string(what) + " not applied");
 }

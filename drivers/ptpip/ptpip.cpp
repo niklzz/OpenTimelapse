@@ -62,7 +62,18 @@ bool PtpIp::recv_pkt(int fd, uint32_t& type, std::vector<uint8_t>& body) {
     if (!recv_all(fd, h, 8)) { error = "connection closed by camera"; return false; }
     uint32_t len = get32(h);
     type = get32(h + 4);
-    if (len < 8 || len > 64u * 1024 * 1024) { error = "bad packet length"; return false; }
+    if (len < 8) { error = "bad packet length"; return false; }
+    if (len - 8 > PTPIP_MAX_DATA) {  // too big to hold: drain it so the session stays in step
+        uint8_t junk[1024];
+        for (size_t left = len - 8; left;) {
+            size_t n = left < sizeof junk ? left : sizeof junk;
+            if (!recv_all(fd, junk, n)) { error = "connection closed by camera"; return false; }
+            left -= n;
+        }
+        body.clear();
+        dropped_ = len;
+        return true;
+    }
     body.resize(len - 8);
     if (!recv_all(fd, body.data(), body.size())) { error = "connection closed by camera"; return false; }
     return true;
@@ -138,14 +149,26 @@ uint16_t PtpIp::op(uint16_t code, const std::vector<uint32_t>& params,
         if (!send_pkt(cmd_, START_DATA, s) || !send_pkt(cmd_, END_DATA, d)) return 0;
     }
     if (data_in) data_in->clear();
+    dropped_ = 0;
     for (;;) {
         uint32_t type;
         std::vector<uint8_t> r;
         if (!recv_pkt(cmd_, type, r)) return 0;
         if ((type == DATA || type == END_DATA) && data_in && r.size() >= 4) {
-            data_in->insert(data_in->end(), r.begin() + 4, r.end());
+            if (data_in->size() + r.size() > PTPIP_MAX_DATA) {
+                dropped_ = data_in->size() + r.size();
+                data_in->clear();
+            } else if (data_in->empty()) {  // one packet is the usual case: no second copy
+                r.erase(r.begin(), r.begin() + 4);
+                data_in->swap(r);
+            } else {
+                data_in->insert(data_in->end(), r.begin() + 4, r.end());
+            }
         } else if (type == CMD_RESPONSE && r.size() >= 2) {
-            return get16(r.data());
+            if (!dropped_) return get16(r.data());
+            if (data_in) data_in->clear();
+            error = "data too big for memory (" + std::to_string(dropped_ / 1024) + " KB)";
+            return 0;
         }
         // START_DATA and anything else: nothing to keep
     }

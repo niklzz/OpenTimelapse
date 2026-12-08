@@ -3,3 +3,5 @@ build/
 v01_out/
 __pycache__/
 .DS_Store
+sdkconfig
+sdkconfig.old

@@ -46,6 +46,7 @@ private:
     int settle_ms_ = 700;   // pause between steps; ponytail: tuned on ZV-E10 over Wi-Fi, may differ per model
 
     bool refresh();
+    bool prepare();  // still-photo M + MF, called by connect()
     int64_t prop(uint16_t code, int64_t fallback = -1) const;
     bool control(uint16_t op, uint16_t code, int64_t value, int size);
     bool wait_change(uint16_t code, int64_t old, int timeout_ms);

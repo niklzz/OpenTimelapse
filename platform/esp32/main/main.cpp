@@ -1,0 +1,473 @@
+// ESP32-S3 firmware, step 2: the box is a Wi-Fi access point; the camera and a phone join it.
+// Phone: http://192.168.4.1 -- camera state, ISO, shutter, test shot; the page also sets the box clock.
+// Captive portal: every DNS name resolves to the box and unknown URLs redirect to the page, so phones open it
+// on their own after joining the Wi-Fi (iOS: "Log in to network" sheet).
+// USB console (same actions): info | iso <N|auto> | shutter <1/250|10|bulb> | capture [bulb_s] | clients |
+// camera <mac|none> | mem
+#include <sys/socket.h>
+#include <sys/time.h>
+
+#include <cctype>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <memory>
+#include <mutex>
+#include <string>
+
+#include "driver/usb_serial_jtag.h"
+#include "driver/usb_serial_jtag_vfs.h"
+#include "esp_event.h"
+#include "esp_heap_caps.h"
+#include "esp_log.h"
+#include "esp_http_server.h"
+#include "esp_netif.h"
+#include "esp_wifi.h"
+#include "esp_netif_net_stack.h"
+#include "lwip/etharp.h"
+#include "nvs.h"
+#include "nvs_flash.h"
+#include "sony/sony.h"
+
+static const char* AP_SSID = "OpenTimelapse";
+// ponytail: fixed test password in a public repo; per-device password (from MAC) before anyone else uses it
+static const char* AP_PASS = "00000001";
+
+// ---- who is on the network ----
+// The camera is the client whose MAC the user picked on the page (kept in NVS, survives IP changes);
+// until one is picked, the newest client that never opened the web page.
+struct Client { uint8_t mac[6]; uint32_t ip; bool browser; };
+static std::mutex g_clients_mx;  // guards g_clients and g_cam_mac
+static std::vector<Client> g_clients;
+static uint8_t g_cam_mac[6];
+static bool g_cam_mac_set = false;
+
+static void forget(const uint8_t* mac) {
+    for (size_t i = 0; i < g_clients.size(); i++)
+        if (!memcmp(g_clients[i].mac, mac, 6)) g_clients.erase(g_clients.begin() + i--);
+}
+
+// A client is known from the moment it joins the Wi-Fi. Its IP comes from DHCP, or from ARP: a camera that
+// rejoins after the box rebooted keeps its old address and never asks DHCP again (seen on the ZV-E10).
+static void on_client_join(void*, esp_event_base_t, int32_t, void* data) {
+    auto* e = (wifi_event_ap_staconnected_t*)data;
+    std::lock_guard<std::mutex> l(g_clients_mx);
+    forget(e->mac);
+    Client c{};
+    memcpy(c.mac, e->mac, 6);
+    g_clients.push_back(c);
+}
+
+static void on_client_ip(void*, esp_event_base_t, int32_t, void* data) {
+    auto* e = (ip_event_assigned_ip_to_client_t*)data;
+    std::lock_guard<std::mutex> l(g_clients_mx);
+    bool known = false;
+    for (auto& c : g_clients) if (!memcmp(c.mac, e->mac, 6)) c.ip = e->ip.addr, known = true;
+    if (!known) {
+        Client c{};
+        memcpy(c.mac, e->mac, 6);
+        c.ip = e->ip.addr;
+        g_clients.push_back(c);
+    }
+    printf("\nclient " IPSTR " joined\n", IP2STR(&e->ip));
+}
+
+static esp_netif_t* g_ap;
+// ponytail: asks .2-.21 only; DHCP hands out addresses from .2 up and the AP takes at most 4 clients
+static esp_err_t arp_ask(void*) {  // runs in the lwIP thread
+    auto* n = (struct netif*)esp_netif_get_netif_impl(g_ap);
+    for (int i = 2; i <= 21; i++) {
+        ip4_addr_t a;
+        IP4_ADDR(&a, 192, 168, 4, i);
+        etharp_request(n, &a);
+    }
+    return ESP_OK;
+}
+
+static esp_err_t arp_read(void*) {  // runs in the lwIP thread
+    std::lock_guard<std::mutex> l(g_clients_mx);
+    for (size_t i = 0; i < ARP_TABLE_SIZE; i++) {
+        ip4_addr_t* ip;
+        struct netif* n;
+        struct eth_addr* mac;
+        if (!etharp_get_entry(i, &ip, &n, &mac)) continue;
+        for (auto& c : g_clients) if (!c.ip && !memcmp(c.mac, mac->addr, 6)) c.ip = ip->addr;
+    }
+    return ESP_OK;
+}
+
+static void find_missing_ips() {  // at most every 2 s; blocks ~300 ms when someone has no IP yet
+    static TickType_t last = 0;
+    static bool tried = false;
+    {
+        std::lock_guard<std::mutex> l(g_clients_mx);
+        bool missing = false;
+        for (auto& c : g_clients) missing |= !c.ip;
+        if (!missing || (tried && xTaskGetTickCount() - last < pdMS_TO_TICKS(2000))) return;
+        last = xTaskGetTickCount();
+        tried = true;
+    }
+    esp_netif_tcpip_exec(arp_ask, nullptr);
+    vTaskDelay(pdMS_TO_TICKS(300));
+    esp_netif_tcpip_exec(arp_read, nullptr);
+}
+
+static void on_client_left(void*, esp_event_base_t, int32_t, void* data) {
+    std::lock_guard<std::mutex> l(g_clients_mx);
+    forget(((wifi_event_ap_stadisconnected_t*)data)->mac);
+}
+
+static void mark_browser(uint32_t ip) {
+    std::lock_guard<std::mutex> l(g_clients_mx);
+    for (auto& c : g_clients) if (c.ip == ip) c.browser = true;
+}
+
+static uint32_t camera_ip_locked() {  // 0 = none
+    for (auto it = g_clients.rbegin(); it != g_clients.rend(); ++it)
+        if (it->ip && (g_cam_mac_set ? !memcmp(it->mac, g_cam_mac, 6) : !it->browser)) return it->ip;
+    return 0;
+}
+
+static uint32_t camera_ip() {
+    find_missing_ips();
+    std::lock_guard<std::mutex> l(g_clients_mx);
+    return camera_ip_locked();
+}
+
+static std::string mac_str(const uint8_t* m) {
+    char b[18];
+    snprintf(b, sizeof b, "%02x:%02x:%02x:%02x:%02x:%02x", m[0], m[1], m[2], m[3], m[4], m[5]);
+    return b;
+}
+
+static void load_camera_mac() {
+    nvs_handle_t h;
+    if (nvs_open("lapse", NVS_READONLY, &h) != ESP_OK) return;
+    size_t n = 6;
+    g_cam_mac_set = nvs_get_blob(h, "cam_mac", g_cam_mac, &n) == ESP_OK && n == 6;
+    nvs_close(h);
+}
+
+// mac: 12 hex digits, separators ignored; "none" or empty = forget, go back to guessing
+static bool save_camera_mac(const char* mac) {
+    if (!strcmp(mac, "none")) mac = "";
+    uint8_t m[6];
+    int nib = 0;
+    for (const char* p = mac; *p && nib <= 12; p++) {
+        int d = isdigit((unsigned char)*p) ? *p - '0' : isxdigit((unsigned char)*p) ? (tolower(*p) - 'a' + 10) : -1;
+        if (d < 0) continue;
+        if (nib < 12) m[nib / 2] = uint8_t(nib % 2 ? (m[nib / 2] | d) : d << 4);
+        nib++;
+    }
+    if (nib != 0 && nib != 12) return false;
+    nvs_handle_t h;
+    if (nvs_open("lapse", NVS_READWRITE, &h) != ESP_OK) return false;
+    esp_err_t r = nib ? nvs_set_blob(h, "cam_mac", m, 6) : nvs_erase_key(h, "cam_mac");
+    if (r == ESP_ERR_NVS_NOT_FOUND) r = ESP_OK;
+    if (r == ESP_OK) r = nvs_commit(h);
+    nvs_close(h);
+    if (r != ESP_OK) return false;
+    std::lock_guard<std::mutex> l(g_clients_mx);
+    g_cam_mac_set = nib != 0;
+    if (nib) memcpy(g_cam_mac, m, 6);
+    return true;
+}
+
+// me: IP of the asking browser, to mark "this phone"
+static std::string clients_json(uint32_t me) {
+    find_missing_ips();
+    std::lock_guard<std::mutex> l(g_clients_mx);
+    uint32_t cam = camera_ip_locked();
+    std::string j = "{\"ok\":true,\"picked\":";
+    j += g_cam_mac_set ? "\"" + mac_str(g_cam_mac) + "\"" : "null";
+    j += ",\"clients\":[";
+    bool first = true;
+    for (auto& c : g_clients) {
+        char b[120];
+        snprintf(b, sizeof b, "%s{\"mac\":\"%s\",\"ip\":\"" IPSTR "\",\"me\":%d,\"camera\":%d}", first ? "" : ",",
+                 mac_str(c.mac).c_str(), IP2STR((esp_ip4_addr_t*)&c.ip), c.ip == me, c.ip == cam);
+        j += b;
+        first = false;
+    }
+    return j + "]}";
+}
+
+static void start_ap() {
+    ESP_ERROR_CHECK(esp_netif_init());
+    ESP_ERROR_CHECK(esp_event_loop_create_default());
+    esp_netif_t* ap = g_ap = esp_netif_create_default_wifi_ap();
+    // DHCP option 114 (RFC 8910): newer iOS/Android open the portal from it without probing
+    static char portal[] = "http://192.168.4.1";
+    esp_netif_dhcps_stop(ap);
+    ESP_ERROR_CHECK(esp_netif_dhcps_option(ap, ESP_NETIF_OP_SET, ESP_NETIF_CAPTIVEPORTAL_URI, portal, strlen(portal)));
+    esp_netif_dhcps_start(ap);
+    wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
+    ESP_ERROR_CHECK(esp_wifi_init(&cfg));
+    ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT, WIFI_EVENT_AP_STACONNECTED, on_client_join, nullptr));
+    ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_ASSIGNED_IP_TO_CLIENT, on_client_ip, nullptr));
+    ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT, WIFI_EVENT_AP_STADISCONNECTED, on_client_left, nullptr));
+    wifi_config_t wc{};
+    strcpy((char*)wc.ap.ssid, AP_SSID);
+    wc.ap.ssid_len = strlen(AP_SSID);
+    strcpy((char*)wc.ap.password, AP_PASS);
+    wc.ap.channel = 6;
+    wc.ap.max_connection = 4;  // camera, phone, a laptop for debugging
+    wc.ap.authmode = WIFI_AUTH_WPA2_PSK;  // plain WPA2, no PMF: older cameras may not do WPA3/PMF
+    ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_AP));
+    ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_AP, &wc));
+    ESP_ERROR_CHECK(esp_wifi_start());
+    printf("Wi-Fi AP \"%s\" / \"%s\", page at http://192.168.4.1\n", AP_SSID, AP_PASS);
+}
+
+// ---- captive DNS: answers every A query with the box's address (the DHCP server hands out the box as DNS) ----
+static void dns_task(void*) {
+    int fd = socket(AF_INET, SOCK_DGRAM, 0);
+    sockaddr_in a{};
+    a.sin_family = AF_INET;
+    a.sin_port = htons(53);
+    if (fd < 0 || bind(fd, (sockaddr*)&a, sizeof a) != 0) {
+        printf("dns: no socket\n");
+        vTaskDelete(nullptr);
+    }
+    uint8_t q[512];
+    for (;;) {
+        sockaddr_in from{};
+        socklen_t fl = sizeof from;
+        int n = recvfrom(fd, q, sizeof q - 16, 0, (sockaddr*)&from, &fl);
+        if (n < 12 || (q[2] & 0x80) || q[4] != 0 || q[5] != 1) continue;  // queries with one question only
+        int i = 12;
+        while (i < n && q[i]) i += q[i] + 1;  // QNAME labels
+        if (i + 5 > n) continue;
+        bool type_a = q[i + 1] == 0 && q[i + 2] == 1;
+        int end = i + 5;  // after QTYPE, QCLASS
+        q[2] = 0x84 | (q[2] & 1);  // response, authoritative, keep RD
+        q[3] = 0;
+        q[6] = 0, q[7] = type_a;  // one answer for A, none for AAAA and the rest
+        memset(q + 8, 0, 4);       // no authority / additional records
+        if (type_a) {
+            const uint8_t ans[] = {0xC0, 12, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, 192, 168, 4, 1};  // name ptr, A, IN, TTL 60
+            memcpy(q + end, ans, sizeof ans);
+            end += sizeof ans;
+        }
+        sendto(fd, q, end, 0, (sockaddr*)&from, fl);
+    }
+}
+
+// ---- the camera: one session shared by console and web, one user at a time ----
+static std::mutex g_cam_mx;
+static std::unique_ptr<SonyCamera> g_cam;
+static uint32_t g_cam_at = 0;          // IP of the open session
+static std::vector<uint8_t> g_frame;   // last test shot (lands in PSRAM)
+
+static std::array<uint8_t, 16> pairing_guid() {
+    std::array<uint8_t, 16> g{};
+    for (int i = 0; i < 16; i++) {
+        char b[3] = {LAPSE_GUID[2 * i], LAPSE_GUID[2 * i + 1], 0};
+        g[i] = uint8_t(strtoul(b, nullptr, 16));
+    }
+    return g;
+}
+
+static std::string json_str(const std::string& s) {
+    std::string o = "\"";
+    for (char c : s) {
+        if (c == '"' || c == '\\') o += '\\';
+        if ((unsigned char)c >= 0x20) o += c;
+    }
+    return o + "\"";
+}
+
+static std::string json_error(const std::string& e) { return "{\"ok\":false,\"error\":" + json_str(e) + "}"; }
+
+static std::string state_json(const CameraState& s, uint32_t ip) {
+    char b[320];
+    snprintf(b, sizeof b,
+             "{\"ok\":true,\"camera\":\"" IPSTR "\",\"manual\":%d,\"shutter\":%g,\"iso\":%d,\"aperture\":%.1f,"
+             "\"mf\":%d,\"raw\":%d,\"battery\":%d,\"shots\":%ld,\"overheat\":%d,\"frame\":%u,\"isos\":[",
+             IP2STR((esp_ip4_addr_t*)&ip), s.manual_mode, s.shutter_s, s.iso, s.aperture, s.manual_focus, s.raw,
+             s.battery_pct, s.shots_left, s.overheating, (unsigned)g_frame.size());
+    std::string j = b;
+    for (size_t i = 0; i < s.iso_values.size(); i++) j += (i ? "," : "") + std::to_string(s.iso_values[i]);
+    return j + "]}";
+}
+
+// cmd: info | iso | shutter | capture. Opens the session if needed, drops it on any failure
+// (the next call reconnects). Returns the camera state as JSON, or {"ok":false,"error":...}.
+static std::string camera_cmd(const char* cmd, const char* arg) {
+    std::lock_guard<std::mutex> l(g_cam_mx);
+    uint32_t ip = camera_ip();
+    if (!ip) {
+        std::lock_guard<std::mutex> lc(g_clients_mx);
+        return json_error(g_cam_mac_set ? "camera " + mac_str(g_cam_mac) + " is not on the network"
+                                        : std::string("no camera on the network"));
+    }
+    if (g_cam && g_cam_at != ip) g_cam.reset();
+    char ips[16];
+    snprintf(ips, sizeof ips, IPSTR, IP2STR((esp_ip4_addr_t*)&ip));
+    if (!g_cam) {
+        g_cam.reset(new SonyCamera(ips, pairing_guid(), "astrohelper"));
+        g_cam_at = ip;
+        if (!g_cam->connect()) {
+            std::string e = std::string("connect ") + ips + ": " + g_cam->error();
+            g_cam.reset();
+            return json_error(e);
+        }
+    }
+    SonyCamera& c = *g_cam;
+    bool ok = true;
+    if (!strcmp(cmd, "iso")) {
+        ok = arg && c.set_iso(strcmp(arg, "auto") ? atoi(arg) : 0);
+    } else if (!strcmp(cmd, "shutter")) {
+        const char* slash = arg ? strchr(arg, '/') : nullptr;
+        ok = arg && c.set_shutter(!strcmp(arg, "bulb") ? 0 : slash ? atof(arg) / atof(slash + 1) : atof(arg));
+    } else if (!strcmp(cmd, "capture")) {
+        Frame fr;
+        ok = c.capture(arg ? atof(arg) : 0, &fr);
+        if (ok) g_frame.swap(fr.jpeg);
+    }
+    CameraState s;
+    if (ok && c.read(s)) return state_json(s, ip);
+    std::string e = c.error().empty() ? "bad argument" : c.error();
+    g_cam.reset();  // ~SonyCamera closes the session: Sony refuses new ones while a stale one is open
+    return json_error(e);
+}
+
+// ---- web page ----
+extern const char index_html[] asm("_binary_index_html_start");
+
+static uint32_t note_peer(httpd_req_t* req) {  // marks the asker as a browser, returns its IP (0 = unknown)
+    sockaddr_storage a{};
+    socklen_t n = sizeof a;
+    uint32_t ip = 0;
+    if (getpeername(httpd_req_to_sockfd(req), (sockaddr*)&a, &n) != 0) return 0;
+    if (a.ss_family == AF_INET) ip = ((sockaddr_in*)&a)->sin_addr.s_addr;
+#if CONFIG_LWIP_IPV6
+    else if (a.ss_family == AF_INET6) ip = ((sockaddr_in6*)&a)->sin6_addr.un.u32_addr[3];  // v4-mapped
+#endif
+    if (ip) mark_browser(ip);
+    return ip;
+}
+
+static esp_err_t page(httpd_req_t* req) {
+    note_peer(req);
+    httpd_resp_set_type(req, "text/html; charset=utf-8");
+    return httpd_resp_send(req, index_html, HTTPD_RESP_USE_STRLEN);
+}
+
+// Any unknown URL (captive.apple.com/hotspot-detect.html, /generate_204, ...) goes to the page.
+static esp_err_t to_page(httpd_req_t* req, httpd_err_code_t) {
+    note_peer(req);  // a phone probing the network is not the camera
+    httpd_resp_set_status(req, "302 Found");
+    httpd_resp_set_hdr(req, "Location", "http://192.168.4.1/");
+    return httpd_resp_send(req, "OpenTimelapse", HTTPD_RESP_USE_STRLEN);  // iOS wants a body to show the portal
+}
+
+static esp_err_t frame(httpd_req_t* req) {
+    std::lock_guard<std::mutex> l(g_cam_mx);
+    if (g_frame.empty()) return httpd_resp_send_404(req);
+    httpd_resp_set_type(req, "image/jpeg");
+    return httpd_resp_send(req, (const char*)g_frame.data(), g_frame.size());
+}
+
+// /api/<cmd>?v=<arg>; /api/time?v=<epoch ms> from the phone.
+static esp_err_t api(httpd_req_t* req) {
+    uint32_t me = note_peer(req);
+    char cmd[16] = {}, q[64] = {}, v[32] = {};
+    sscanf(req->uri, "/api/%15[a-z]", cmd);
+    bool has_v = httpd_req_get_url_query_str(req, q, sizeof q) == ESP_OK &&
+                 httpd_query_key_value(q, "v", v, sizeof v) == ESP_OK;
+    std::string out;
+    if (!strcmp(cmd, "time") && has_v) {
+        long long ms = atoll(v);
+        timeval tv{time_t(ms / 1000), suseconds_t(ms % 1000 * 1000)};
+        settimeofday(&tv, nullptr);
+        out = "{\"ok\":true}";
+    } else if (!strcmp(cmd, "clients")) {
+        out = clients_json(me);
+    } else if (!strcmp(cmd, "camera") && has_v) {
+        out = save_camera_mac(v) ? clients_json(me) : json_error("bad MAC address");
+    } else if (!strcmp(cmd, "state")) {
+        out = camera_cmd("info", nullptr);
+    } else if (!strcmp(cmd, "iso") || !strcmp(cmd, "shutter") || !strcmp(cmd, "capture")) {
+        out = camera_cmd(cmd, has_v ? v : nullptr);
+    } else {
+        out = json_error("unknown command");
+    }
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    return httpd_resp_send(req, out.data(), out.size());
+}
+
+static void start_web() {
+    httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
+    cfg.stack_size = 12288;  // the camera driver runs on this task
+    cfg.uri_match_fn = httpd_uri_match_wildcard;
+    cfg.lru_purge_enable = true;  // phones open many probe connections; drop the oldest instead of refusing
+    httpd_handle_t h;
+    ESP_ERROR_CHECK(httpd_start(&h, &cfg));
+    httpd_uri_t uris[] = {
+        {.uri = "/", .method = HTTP_GET, .handler = page, .user_ctx = nullptr},
+        {.uri = "/frame.jpg", .method = HTTP_GET, .handler = frame, .user_ctx = nullptr},
+        {.uri = "/api/*", .method = HTTP_GET, .handler = api, .user_ctx = nullptr},
+        {.uri = "/api/*", .method = HTTP_POST, .handler = api, .user_ctx = nullptr},
+    };
+    for (auto& u : uris) httpd_register_uri_handler(h, &u);
+    httpd_register_err_handler(h, HTTPD_404_NOT_FOUND, to_page);
+}
+
+// ---- USB console ----
+static void print_mem() {
+    printf("heap: internal %u free, PSRAM %u free of %u\n", heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+           heap_caps_get_free_size(MALLOC_CAP_SPIRAM), heap_caps_get_total_size(MALLOC_CAP_SPIRAM));
+}
+
+static void run(char* line) {
+    char* cmd = strtok(line, " ");
+    char* arg = strtok(nullptr, " ");
+    if (!cmd) return;
+    if (!strcmp(cmd, "mem")) return print_mem();
+    if (!strcmp(cmd, "clients")) return (void)printf("%s\n", clients_json(0).c_str());
+    if (!strcmp(cmd, "camera") && arg) {
+        printf("%s\n", save_camera_mac(arg) ? clients_json(0).c_str() : "bad MAC address");
+        return;
+    }
+    if (!strstr(" info iso shutter capture ", (std::string(" ") + cmd + " ").c_str())) {
+        printf("commands: info | iso <N|auto> | shutter <1/250|10|bulb> | capture [bulb_s] | clients |"
+               " camera <mac|none> | mem\n");
+        return;
+    }
+    printf("%s\n", camera_cmd(cmd, arg).c_str());
+}
+
+extern "C" void app_main() {
+    esp_err_t r = nvs_flash_init();  // Wi-Fi keeps calibration data in NVS
+    if (r == ESP_ERR_NVS_NO_FREE_PAGES || r == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+        ESP_ERROR_CHECK(nvs_flash_erase());
+        r = nvs_flash_init();
+    }
+    ESP_ERROR_CHECK(r);
+    load_camera_mac();
+
+    // Blocking stdin over the native USB port
+    usb_serial_jtag_driver_config_t uc = USB_SERIAL_JTAG_DRIVER_CONFIG_DEFAULT();
+    ESP_ERROR_CHECK(usb_serial_jtag_driver_install(&uc));
+    usb_serial_jtag_vfs_use_driver();
+    setvbuf(stdin, nullptr, _IONBF, 0);
+
+    printf("\nOpenTimelapse ESP32 step 2\n");
+    print_mem();
+    start_ap();
+    for (const char* t : {"httpd_uri", "httpd_txrx", "httpd_parse"}) esp_log_level_set(t, ESP_LOG_ERROR);  // probe noise
+    start_web();
+    xTaskCreate(dns_task, "dns", 4096, nullptr, 5, nullptr);
+    char line[128];
+    printf("> ");
+    for (;;) {
+        fflush(stdout);
+        if (!fgets(line, sizeof line, stdin)) continue;
+        line[strcspn(line, "\r\n")] = 0;
+        if (!*line) continue;  // CR+LF from the terminal gives an empty line
+        run(line);
+        printf("> ");
+    }
+}

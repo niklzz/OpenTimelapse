@@ -4,7 +4,9 @@ A small Wi-Fi box (ESP32-S3) that runs timelapses on its own: day, night, astro,
 Pick a mode on your phone, get a pre-flight check (RAW, MF, card, battery, exposure), press start, walk away.
 
 Status: camera driver for Sony ZV-E10 works from a Mac (connect, read state, set ISO/shutter, capture + download
-a reduced JPEG, Bulb). Timelapse logic and ESP32 firmware: not yet.
+a reduced JPEG, Bulb). ESP32-S3 firmware: Wi-Fi access point for the camera and a phone page (state, ISO, shutter, test shot),
+same driver, tested with the camera; on connect it puts the camera into still M, MF, RAW+JPEG, PC+card saving, 2M for PC.
+Timelapse logic: not yet.
 
 ## Layout
 
@@ -14,12 +16,12 @@ drivers/            how to talk to a camera — the part you replace for another
   ptpip/            PTP over IP transport, vendor-neutral (Sony, Canon, Nikon speak it)
   sony/             Sony Alpha/ZV over Wi-Fi "PC Remote"; testdata/ = real camera replies for tests
 platform/host/      `lapse` CLI for macOS/Linux: drive a real camera through the same driver
+platform/esp32/     ESP-IDF firmware (ESP32-S3 SuperMini): access point, phone page, USB console
 docs/cameras/       per-camera setup and protocol notes
 tools/              exploration scripts: Python PTP/IP probe (reference for new drivers), gphoto2 USB probe
 ```
 
-Planned: `core/` (presets, pre-flight, session, auto exposure, sun) — no hardware code, `platform/esp32/`
-(Wi-Fi AP, web UI), `web/`, `profiles/` (sensor/lens data, JSON).
+Planned: `core/` (presets, pre-flight, session, auto exposure, sun) — no hardware code, `profiles/` (sensor/lens data, JSON).
 
 ## Build and try (macOS / Linux)
 
@@ -33,6 +35,22 @@ make && ./build/lapse <camera-ip> info     # state: mode, shutter, ISO, aperture
 ```
 
 The pairing GUID is read from `$LAPSE_GUID_FILE` (32 hex chars). Camera setup: `docs/cameras/<model>.md`.
+
+## ESP32 firmware
+
+ESP-IDF v6.1 (`~/esp/esp-idf`, `./install.sh esp32s3`; on macOS also `brew install cmake ninja`).
+The pairing GUID is baked in at build time from `$LAPSE_GUID_FILE` (default `v01_out/ptpip_guid.txt`).
+
+```sh
+cd platform/esp32
+bash -c '. ~/esp/esp-idf/export.sh && idf.py build flash monitor'   # export.sh wants bash
+```
+
+The box starts a Wi-Fi network `OpenTimelapse` (password `00000001`, test default). Connect the camera to it, then
+join it with a phone: the page opens by itself (captive portal; or `http://192.168.4.1`): camera state, ISO, shutter,
+test shot; the page also sets the box clock. Pick the camera in the device list once: the box remembers its MAC
+(until then, the camera is the client that never opened the page). Same actions in the USB console:
+`info`, `iso 3200`, `shutter 1/250`, `capture [bulb_s]`, `clients`, `camera <mac|none>`, `mem`.
 
 ## Adding a camera
 
