@@ -8,8 +8,8 @@ Rough order. Why things were decided lives in the commit history and docs/.
   plugging USB in. Auto exposure and the error log passed a live check indoors (2026-12-20).
 - **Guided mode, stage 2: live view and focus** — done on the focus step (live view ~1 fps, tap → camera magnifier ×5.9,
   sharpness bar). Still to check on the phone and at night: is the live view of a dark sky usable, real frame rate.
-  Live view on the framing step too (now only test shots there). Live view download is slow (~170 KB/s camera → box):
-  look at the PTP/IP receive loop if it gets in the way. Stage 1 (scenes, prep list,
+  Live view on the framing step too (now only test shots there). Camera → box is ~230 KB/s after the TCP window fix;
+  the camera is the limit now (a 64 KB window gives nothing more). Stage 1 (scenes, prep list,
   test-shot exposure, "are you sure?", en/ru) is done and focuses from test shots.
 - **Guided mode, stage 3: holy grail** — see below; the night → day scene waits for it.
 - **Measure the ZV-E10 noise** (dark frames per ISO, script over the ARW) to replace the a6400-class numbers in

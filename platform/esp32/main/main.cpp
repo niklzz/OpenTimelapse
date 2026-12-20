@@ -852,6 +852,19 @@ static void run(char* line) {
     char* arg = strtok(nullptr, " ");
     if (!cmd) return;
     if (!strcmp(cmd, "mem")) return print_mem();
+    if (!strcmp(cmd, "wifi")) {  // radio link of each client: is a slow download the camera or the air?
+        wifi_sta_list_t l{};
+        wifi_bandwidth_t bw;
+        uint8_t prim; wifi_second_chan_t sec;
+        esp_wifi_get_bandwidth(WIFI_IF_AP, &bw);
+        esp_wifi_get_channel(&prim, &sec);
+        printf("AP channel %u, %s\n", prim, bw == WIFI_BW40 ? "HT40" : "HT20");
+        esp_wifi_ap_get_sta_list(&l);
+        for (int i = 0; i < l.num; i++)
+            printf("%s rssi %d dBm, 11b%d g%d n%d\n", mac_str(l.sta[i].mac).c_str(), l.sta[i].rssi,
+                   l.sta[i].phy_11b, l.sta[i].phy_11g, l.sta[i].phy_11n);
+        return;
+    }
     if (!strcmp(cmd, "place")) return (void)printf("%s\n", (arg ? place_cmd(arg) : place_json()).c_str());
     if (!strcmp(cmd, "lapse")) {  // lapse 10 360 [bulb] -> "10,360,bulb"
         std::string v = arg ? arg : "";
