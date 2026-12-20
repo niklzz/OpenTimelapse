@@ -12,7 +12,7 @@ when (night scenes default to the next dawn at your place) and how often, take t
 shutter and ISO for that scene, interval, lens and camera, and asks "are you sure?" when you leave the recipe.
 Focus by hand with live view: tap a point, the camera's focus magnifier shows it at ~1:1, a bar shows sharpness.
 Auto exposure during a run holds the brightness of the first frames (shutter first, then ISO, ≤ 1/3 EV a frame);
-errors of a run are kept by kind. Not yet tested on the camera. Holy grail (night darker than day, Bulb > 30 s): not yet.
+errors of a run are kept by kind (both checked on the camera indoors). Holy grail (night darker than day, Bulb > 30 s): not yet.
 
 ## Layout
 

@@ -262,6 +262,7 @@ static void dns_task(void*) {
 static std::mutex g_cam_mx;
 static std::unique_ptr<SonyCamera> g_cam;
 static uint32_t g_cam_at = 0;          // IP of the open session
+static int64_t g_cam_used = 0;         // esp_timer time the open session was last handed out, us
 // What the page reads while the camera is busy with a shot (a Bulb exposure can take minutes).
 static std::mutex g_state_mx;          // guards the two below; never held while talking to the camera
 static std::vector<uint8_t> g_frame;   // last shot, reduced JPEG (lands in PSRAM)
@@ -366,6 +367,13 @@ static SonyCamera* cam_open(std::string& err) {
         return nullptr;
     }
     if (g_cam && g_cam_at != ip) g_cam.reset();
+    // The ZV-E10 drops a session left idle for about a minute without a word, and the next command fails:
+    // check an idle one first. A failed check costs nothing; a retry after a failed shot could shoot twice.
+    CameraState alive;
+    if (g_cam && esp_timer_get_time() - g_cam_used > 20000000 && !g_cam->read(alive)) {
+        printf("camera session went stale (%s), reconnecting\n", g_cam->error().c_str());
+        g_cam.reset();
+    }
     char ips[16];
     snprintf(ips, sizeof ips, IPSTR, IP2STR((esp_ip4_addr_t*)&ip));
     if (!g_cam) {
@@ -377,6 +385,7 @@ static SonyCamera* cam_open(std::string& err) {
             return nullptr;
         }
     }
+    g_cam_used = esp_timer_get_time();
     return g_cam.get();
 }
 

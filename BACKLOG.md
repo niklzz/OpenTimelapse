@@ -4,8 +4,8 @@ Rough order. Why things were decided lives in the commit history and docs/.
 
 ## Next
 
-- **Live check of auto exposure + error log** on the camera (card in, charged): the box's JPEG
-  median against the same frame on a Mac, a short run with an aperture change mid-run, then a real night.
+- **A real night run** from the phone through the guided mode; read the error log on the page in the morning, before
+  plugging USB in. Auto exposure and the error log passed a live check indoors (2026-12-20).
 - **Guided mode, stage 2: live view and focus** — done on the focus step (live view ~1 fps, tap → camera magnifier ×5.9,
   sharpness bar). Still to check on the phone and at night: is the live view of a dark sky usable, real frame rate.
   Live view on the framing step too (now only test shots there). Live view download is slow (~170 KB/s camera → box):
