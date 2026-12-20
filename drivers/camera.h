@@ -48,6 +48,12 @@ public:
     virtual bool set_aperture(double f) = 0;        // nearest f-number the lens offers
     // Takes one shot. bulb_s is used when the shutter is Bulb. out may be null.
     virtual bool capture(double bulb_s, Frame* out) = 0;
+    // Live view JPEG for framing and focusing by hand. zoom > 1 magnifies around (x, y), fractions of the frame,
+    // as close to zoom as the camera allows; 0 = whole frame.
+    virtual bool live_view(std::vector<uint8_t>& /*jpeg*/, double /*zoom*/ = 0, double /*x*/ = 0.5, double /*y*/ = 0.5) {
+        error_ = "no live view on this camera";
+        return false;
+    }
     const std::string& error() const { return error_; }
 
 protected:

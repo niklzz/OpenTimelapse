@@ -6,8 +6,10 @@ Rough order. Why things were decided lives in the commit history and docs/.
 
 - **Live check of auto exposure + error log** on the camera (card in, charged): the box's JPEG
   median against the same frame on a Mac, a short run with an aperture change mid-run, then a real night.
-- **Guided mode, stage 2: live view and focus.** Live picture from the camera for framing (GetObject 0xFFFFC002),
-  magnified centre + sharpness bar; try the camera's own focus magnifier over Wi-Fi. Stage 1 (scenes, prep list,
+- **Guided mode, stage 2: live view and focus** — done on the focus step (live view ~1 fps, tap → camera magnifier ×5.9,
+  sharpness bar). Still to check on the phone and at night: is the live view of a dark sky usable, real frame rate.
+  Live view on the framing step too (now only test shots there). Live view download is slow (~170 KB/s camera → box):
+  look at the PTP/IP receive loop if it gets in the way. Stage 1 (scenes, prep list,
   test-shot exposure, "are you sure?", en/ru) is done and focuses from test shots.
 - **Guided mode, stage 3: holy grail** — see below; the night → day scene waits for it.
 - **Measure the ZV-E10 noise** (dark frames per ISO, script over the ARW) to replace the a6400-class numbers in

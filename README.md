@@ -10,6 +10,7 @@ Interval timelapse runs on the box by itself (the phone can leave) and goes on a
 Guided mode (en/ru): pick a scene (stars, city at night, clouds by day, night → day), tick the prep list, say until
 when (night scenes default to the next dawn at your place) and how often, take test shots — the box picks aperture,
 shutter and ISO for that scene, interval, lens and camera, and asks "are you sure?" when you leave the recipe.
+Focus by hand with live view: tap a point, the camera's focus magnifier shows it at ~1:1, a bar shows sharpness.
 Auto exposure during a run holds the brightness of the first frames (shutter first, then ISO, ≤ 1/3 EV a frame);
 errors of a run are kept by kind. Not yet tested on the camera. Holy grail (night darker than day, Bulb > 30 s): not yet.
 

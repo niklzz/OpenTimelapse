@@ -87,9 +87,11 @@
   <div data-step="4">
     <h2 data-t="s_focus"></h2>
     <p class="note" id="wFocusHelp"></p>
-    <button id="wFocusShot" data-t="test_shot"></button>
+    <p class="note" id="wLiveHelp"></p>
+    <img id="wLive" alt="" hidden>
     <p id="wScore"></p>
     <div class="bar"><div id="wBar" style="width:0"></div></div>
+    <button id="wFocusShot" class="alt" data-t="test_shot"></button>
     <canvas id="wCrop" hidden></canvas>
   </div>
   <div data-step="5">
@@ -323,6 +325,8 @@ const STR = {
     lens: "Lens", settings: "Settings", scene: "Scene", length: "Length",
     plan: "{h} of shooting, {n} frames → {v} s of video at 24 fps", ends: "ends ≈ {c}",
     focus_score: "Sharpness {p}% of the best so far", focus_best: "Sharpest so far ✓",
+    live_full: "Live view. Tap the point to focus on to magnify it.", live_zoom: "Magnified ×6. Turn the ring slowly; tap for the whole frame.",
+    live_paused: "Live view paused for the test shot: tap the picture to go on.",
     sure: "Are you sure? Usually it's done differently", keep_mine: "Yes, I mean it", use_rec: "Use the recommended",
     before: "Before you start", sure_start: "Sure? Start with these problems?", start_anyway: "Start anyway",
     yes_start: "Yes, start", cancel: "Cancel", stop_q: "Stop the timelapse?", yes_stop: "Yes, stop", keep_shooting: "No, keep shooting",
@@ -365,6 +369,8 @@ const STR = {
     lens: "Объектив", settings: "Настройки", scene: "Сцена", length: "Длительность",
     plan: "{h} съёмки, {n} кадров → {v} с видео при 24 к/с", ends: "закончит ≈ в {c}",
     focus_score: "Резкость {p}% от лучшей", focus_best: "Самый резкий ✓",
+    live_full: "Живая картинка. Тапни точку, по которой фокусироваться, — она увеличится.", live_zoom: "Увеличено ×6. Медленно крути кольцо; тап — весь кадр.",
+    live_paused: "Живая картинка на паузе ради тестового снимка: тапни по ней, чтобы продолжить.",
     sure: "Вы уверены? Обычно делают иначе", keep_mine: "Да, так и задумано", use_rec: "Вернуть как советуют",
     before: "Перед стартом", sure_start: "Точно запускаем с этими проблемами?", start_anyway: "Всё равно запустить",
     yes_start: "Да, запускаем", cancel: "Отмена", stop_q: "Остановить таймлапс?", yes_stop: "Да, остановить", keep_shooting: "Нет, пусть снимает",
@@ -589,7 +595,7 @@ function render() {
     }));
   if (W.step == 2) { if (W.untilAuto) W.until = defaultUntil(); $("wEvery").value = W.every; showLength(); }
   if (W.step == 3) showExpo();
-  if (W.step == 4) $("wFocusHelp").textContent = tx(W.scene.focus);
+  if (W.step == 4) { $("wFocusHelp").textContent = tx(W.scene.focus); live(); }
   if (W.step == 5) summary();
 }
 function nav() {  // hidden, not disabled: call() re-enables every button
@@ -716,7 +722,54 @@ for (const id of ["wF", "wT", "wIso"]) $(id).onchange = async () => {
   syncHand(); showExpo();
 };
 
+// Live view on the focus step: the box asks the camera for a frame, magnified around a tapped point (the camera's
+// own focus magnifier, ~1:1 at x5.9). About a frame a second. The bar compares frames of the same view only.
+const LV = { on: false, z: 0, x: .5, y: .5, best: 0, hold: false };  // hold: a test shot is shown, live view waits
+function focusScore(px, w, h) {
+  const score = M.sharpness(px, w, h);  // ponytail: noise adds a floor at high ISO; fine for "more or less sharp"
+  LV.best = Math.max(LV.best, score);
+  const p = Math.round(100 * score / LV.best);
+  $("wScore").textContent = p >= 100 ? t("focus_best") : t("focus_score", { p });
+  $("wBar").style.width = p + "%";
+}
+async function live() {
+  if (LV.on) return;
+  LV.on = true;
+  const img = $("wLive");
+  try {
+    while (W.step == 4 && !document.hidden) {
+      if (busy || LV.hold || lapse.running) { await new Promise(r => setTimeout(r, 500)); continue; }
+      const z = LV.z, at = `z=${z}&x=${LV.x.toFixed(3)}&y=${LV.y.toFixed(3)}`;
+      let r;
+      try { r = await fetch("/live.jpg?" + at, { cache: "no-store" }); } catch (e) { r = null; }
+      if (!r || !r.ok) {
+        $("msg").textContent = r ? (await r.json().catch(() => ({}))).error || "" : t("unreachable");
+        await new Promise(r => setTimeout(r, 2000));
+        continue;
+      }
+      const url = URL.createObjectURL(await r.blob()), old = img.src;
+      img.src = url;
+      await img.decode().catch(() => {});
+      if (old.startsWith("blob:")) URL.revokeObjectURL(old);
+      img.hidden = false;
+      if (LV.hold || z != LV.z || !at.endsWith(`x=${LV.x.toFixed(3)}&y=${LV.y.toFixed(3)}`)) continue;  // tapped / shot meanwhile
+      $("wLiveHelp").textContent = t(z ? "live_zoom" : "live_full");
+      const w = img.naturalWidth, h = img.naturalHeight, cw = z ? w : w / 4, ch = z ? h : h / 4;
+      focusScore(pixels(img, (w - cw) / 2, (h - ch) / 2, cw, ch, cw, ch).px, cw, ch);  // whole frame: its centre
+    }
+  } finally { LV.on = false; }
+}
+$("wLive").onclick = e => {
+  if (LV.hold) return Object.assign(LV, { hold: false, best: 0 });
+  const r = $("wLive").getBoundingClientRect();
+  Object.assign(LV, LV.z ? { z: 0, x: .5, y: .5 } : { z: 5.9, x: (e.clientX - r.left) / r.width, y: (e.clientY - r.top) / r.height });
+  LV.best = 0;
+};
+document.addEventListener("visibilitychange", () => { if (!document.hidden && W.step == 4) live(); });
+
 $("wFocusShot").onclick = async () => {
+  LV.hold = true;  // the score below is the test shot's until the live picture is tapped
+  $("wLiveHelp").textContent = t("live_paused");
   const r = await shoot(W.rec || startSettings());
   if (!r) return;
   const img = r.img, cw = Math.round(img.naturalWidth / 4), ch = Math.round(img.naturalHeight / 4);

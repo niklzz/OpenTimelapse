@@ -357,18 +357,13 @@ static std::string state_json(const CameraState& s, uint32_t ip) {
 static std::atomic<bool> g_lapse_on{false};
 static std::atomic<int> g_lapse_gen{0};  // bumped by every start/stop: a shot of an older run is not counted
 
-static std::string camera_cmd(const char* cmd, const char* arg) {
-    std::unique_lock<std::mutex> l(g_cam_mx, std::defer_lock);
-    if (!strcmp(cmd, "info") && !l.try_lock()) {  // a shot in progress: answer from the last state, don't wait
-        std::lock_guard<std::mutex> ls(g_state_mx);
-        return g_last_state.empty() ? json_error("camera is busy with a shot") : g_last_state;
-    }
-    if (!l.owns_lock()) l.lock();
+// The camera session, opened if needed. Call with g_cam_mx held; null + error when the camera can't be reached.
+static SonyCamera* cam_open(std::string& err) {
     uint32_t ip = camera_ip();
     if (!ip) {
         std::lock_guard<std::mutex> lc(g_clients_mx);
-        return json_error(g_cam_mac_set ? "camera " + mac_str(g_cam_mac) + " is not on the network"
-                                        : std::string("no camera on the network"));
+        err = g_cam_mac_set ? "camera " + mac_str(g_cam_mac) + " is not on the network" : "no camera on the network";
+        return nullptr;
     }
     if (g_cam && g_cam_at != ip) g_cam.reset();
     char ips[16];
@@ -377,12 +372,90 @@ static std::string camera_cmd(const char* cmd, const char* arg) {
         g_cam.reset(new SonyCamera(ips, pairing_guid(), "astrohelper"));
         g_cam_at = ip;
         if (!g_cam->connect()) {
-            std::string e = std::string("connect ") + ips + ": " + g_cam->error();
+            err = std::string("connect ") + ips + ": " + g_cam->error();
             g_cam.reset();
-            return json_error(e);
+            return nullptr;
         }
     }
+    return g_cam.get();
+}
+
+// Live view for framing and focus: zoom 0 = whole frame, else the camera's focus magnifier around (x, y).
+static std::string live_frame(std::vector<uint8_t>& j, double zoom, double x, double y) {
+    if (g_lapse_on) return "a timelapse is running";
+    std::lock_guard<std::mutex> l(g_cam_mx);
+    std::string e;
+    SonyCamera* c = cam_open(e);
+    if (!c) return e;
+    if (c->live_view(j, zoom, x, y)) return "";
+    e = c->error();
+    g_cam.reset();  // reconnect next time, as camera_cmd does on any failure
+    return e;
+}
+
+static std::string camera_cmd(const char* cmd, const char* arg) {
+    std::unique_lock<std::mutex> l(g_cam_mx, std::defer_lock);
+    if (!strcmp(cmd, "info") && !l.try_lock()) {  // a shot in progress: answer from the last state, don't wait
+        std::lock_guard<std::mutex> ls(g_state_mx);
+        return g_last_state.empty() ? json_error("camera is busy with a shot") : g_last_state;
+    }
+    if (!l.owns_lock()) l.lock();
+    std::string err;
+    if (!cam_open(err)) return json_error(err);
+    uint32_t ip = g_cam_at;
     SonyCamera& c = *g_cam;
+    if (!strcmp(cmd, "op") && arg) {  // "op 9202,12c,1": raw PTP operation, reply data as hex
+        std::vector<uint32_t> ps;
+        for (const char* a = strchr(arg, ','); a; a = strchr(a + 1, ',')) ps.push_back(strtoul(a + 1, nullptr, 16));
+        std::vector<uint8_t> in;
+        uint16_t rc = c.raw_op(strtoul(arg, nullptr, 16), ps, in);
+        if (rc != 0x2001) g_cam.reset();
+        char h[48];
+        snprintf(h, sizeof h, "rc %04x, %u bytes:", rc, (unsigned)in.size());
+        std::string o = h;
+        for (size_t i = 0; i < in.size() && i < 4096; i++) snprintf(h, 4, "%02x", in[i]), o += (i % 32 ? "" : "\n") + std::string(h);
+        return o;
+    }
+    if (!strcmp(cmd, "prop") || !strcmp(cmd, "set") || !strcmp(cmd, "press") || !strcmp(cmd, "lv")) {
+        // probing from the USB console: "prop d254", "set d254,0x3bffffffff,8", "lv" -> frame / /frame.jpg
+        unsigned code = 0, size = 0;
+        unsigned long long v = 0;
+        char out[512];
+        if (!strcmp(cmd, "lv")) {  // lv [zoom,x,y]
+            std::vector<uint8_t> j;
+            double z = 0, x = .5, y = .5;
+            if (arg) sscanf(arg, "%lf,%lf,%lf", &z, &x, &y);
+            int64_t t0 = esp_timer_get_time();
+            if (!c.live_view(j, z, x, y)) {
+                std::string e = c.error();
+                g_cam.reset();  // reconnect next time, as camera_cmd does on any failure
+                return json_error(e);
+            }
+            float ma = -1, mt = -1;
+            jpeg_medians(j, &ma, &mt);
+            snprintf(out, sizeof out, "live view %u bytes in %d ms, median %.3f", (unsigned)j.size(),
+                     int((esp_timer_get_time() - t0) / 1000), ma);
+            std::lock_guard<std::mutex> ls(g_state_mx);
+            g_frame.swap(j);
+            return out;
+        }
+        if (!arg || sscanf(arg, "%x,%lli,%u", &code, (long long*)&v, &size) < (strcmp(cmd, "prop") ? 3 : 1))
+            return json_error("prop <hex> | set|press <hex>,<value>,<bytes>");
+        if (strcmp(cmd, "prop")) {
+            if (!c.raw_set(code, (long long)v, size, !strcmp(cmd, "press"))) {
+                g_cam.reset();  // the ZV-E10 may drop the session after a refusal
+                return json_error("camera refused");
+            }
+            vTaskDelay(pdMS_TO_TICKS(500));  // let the camera apply it before reading back
+        }
+        const SonyProp* p = c.raw_prop(code);
+        if (!p) return json_error("no such property");
+        int n = snprintf(out, sizeof out, "%04x type %x %s value 0x%llx (%lld) values", code, p->type,
+                         p->writable ? "rw" : "ro", (unsigned long long)p->value, (long long)p->value);
+        for (int64_t x : p->values)
+            if (n < (int)sizeof out - 24) n += snprintf(out + n, sizeof out - n, " 0x%llx", (unsigned long long)x);
+        return out;
+    }
     bool ok = true;
     if (!strcmp(cmd, "iso")) {
         ok = arg && c.set_iso(strcmp(arg, "auto") ? atoi(arg) : 0);
@@ -682,6 +755,27 @@ static esp_err_t frame(httpd_req_t* req) {
     return httpd_resp_send(req, (const char*)g_frame.data(), g_frame.size());
 }
 
+// /live.jpg?z=<zoom>&x=<0..1>&y=<0..1>: a live view frame, magnified when z > 1
+static esp_err_t live(httpd_req_t* req) {
+    char q[64] = {}, v[16];
+    double z = 0, x = .5, y = .5;
+    if (httpd_req_get_url_query_str(req, q, sizeof q) == ESP_OK) {
+        if (httpd_query_key_value(q, "z", v, sizeof v) == ESP_OK) z = atof(v);
+        if (httpd_query_key_value(q, "x", v, sizeof v) == ESP_OK) x = atof(v);
+        if (httpd_query_key_value(q, "y", v, sizeof v) == ESP_OK) y = atof(v);
+    }
+    std::vector<uint8_t> j;
+    std::string e = live_frame(j, z, x, y);
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    if (!e.empty()) {
+        httpd_resp_set_status(req, "503 Service Unavailable");
+        httpd_resp_set_type(req, "application/json");
+        return httpd_resp_sendstr(req, json_error(e).c_str());
+    }
+    httpd_resp_set_type(req, "image/jpeg");
+    return httpd_resp_send(req, (const char*)j.data(), j.size());
+}
+
 // /api/<cmd>?v=<arg>; /api/time?v=<epoch ms> from the phone.
 static esp_err_t api(httpd_req_t* req) {
     uint32_t me = note_peer(req);
@@ -728,6 +822,7 @@ static void start_web() {
     httpd_uri_t uris[] = {
         {.uri = "/", .method = HTTP_GET, .handler = page, .user_ctx = nullptr},
         {.uri = "/frame.jpg", .method = HTTP_GET, .handler = frame, .user_ctx = nullptr},
+        {.uri = "/live.jpg", .method = HTTP_GET, .handler = live, .user_ctx = nullptr},
         {.uri = "/profiles.json", .method = HTTP_GET, .handler = profiles, .user_ctx = nullptr},
         {.uri = "/tz.json", .method = HTTP_GET, .handler = profiles, .user_ctx = nullptr},
         {.uri = "/api/*", .method = HTTP_GET, .handler = api, .user_ctx = nullptr},
@@ -758,16 +853,25 @@ static void run(char* line) {
     if (!strcmp(cmd, "frame")) {  // last shot as hex, to check the measurement on a computer
         std::lock_guard<std::mutex> ls(g_state_mx);
         printf("frame %u median %.3f top %.3f\n", (unsigned)g_frame.size(), g_med_all, g_med_top);
-        for (size_t i = 0; i < g_frame.size(); i++) printf(i % 64 == 63 ? "%02x\n" : "%02x", g_frame[i]);
+        for (size_t i = 0; i < g_frame.size(); i++) {
+            printf(i % 64 == 63 ? "%02x\n" : "%02x", g_frame[i]);
+            if (i % 1024 == 1023) fflush(stdout), vTaskDelay(pdMS_TO_TICKS(10));  // USB console drops what it can't send
+        }
         return (void)printf("\nend\n");
     }
     if (!strcmp(cmd, "camera") && arg) {
         printf("%s\n", save_camera_mac(arg) ? clients_json(0).c_str() : "bad MAC address");
         return;
     }
-    if (!strstr(" info iso shutter aperture capture ", (std::string(" ") + cmd + " ").c_str())) {
+    if (!strcmp(cmd, "set") || !strcmp(cmd, "press") || !strcmp(cmd, "op") || !strcmp(cmd, "lv")) {  // set d254 0x3bffffffff 8 -> "d254,0x3bffffffff,8"
+        std::string v = arg ? arg : "";
+        for (char* a; (a = strtok(nullptr, " "));) v += std::string(",") + a;
+        return (void)printf("%s\n", camera_cmd(cmd, v.c_str()).c_str());
+    }
+    if (!strstr(" info iso shutter aperture capture prop lv ", (std::string(" ") + cmd + " ").c_str())) {
         printf("commands: info | iso <N|auto> | shutter <1/250|10|bulb> | aperture <f> | capture [bulb_s] | clients |"
-               " camera <mac|none> | lapse [<interval_s> <frames> [bulb_s] | stop] | place [lat,lon|none] | frame | mem\n");
+               " camera <mac|none> | lapse [<interval_s> <frames> [bulb_s] | stop] | place [lat,lon|none] | frame | mem\n"
+               "probe: prop <hex> | set|press <hex> <value> <bytes> | lv [zoom x y] (live view -> frame) | op <hex> [params]\n");
         return;
     }
     printf("%s\n", camera_cmd(cmd, arg).c_str());

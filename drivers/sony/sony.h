@@ -33,6 +33,19 @@ public:
     bool set_shutter(double seconds) override;
     bool set_aperture(double f) override;
     bool capture(double bulb_s, Frame* out) override;
+    bool live_view(std::vector<uint8_t>& jpeg, double zoom = 0, double x = 0.5, double y = 0.5) override;
+
+    // Probing (USB console): any property as listed by the camera, raw writes, the live view JPEG.
+    const SonyProp* raw_prop(uint16_t code) {
+        auto it = refresh() ? props_.find(code) : props_.end();
+        return it == props_.end() ? nullptr : &it->second;
+    }
+    bool raw_set(uint16_t code, int64_t value, int size, bool press) {
+        return control(press ? 0x9207 : 0x9205, code, value, size);
+    }
+    uint16_t raw_op(uint16_t op, const std::vector<uint32_t>& params, std::vector<uint8_t>& in) {
+        return ptp_.op(op, params, nullptr, &in);
+    }
 
 private:
     std::string ip_;
@@ -44,6 +57,7 @@ private:
     int iso_sign_ = 1;
     int protocol_ = 0;
     long long connected_at_ = 0;
+    uint64_t magnifier_ = 0;  // last focus magnifier value sent
     int settle_ms_ = 700;   // pause between steps; ponytail: tuned on ZV-E10 over Wi-Fi, may differ per model
 
     bool refresh();

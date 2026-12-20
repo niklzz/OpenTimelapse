@@ -88,8 +88,8 @@
       "interval": "auto",
       "until": { "sun": -18, "label": { "en": "astronomical dawn", "ru": "астрономический рассвет" } },
       "focus": {
-        "en": "Put the brightest star in the centre. Turn the focus ring slowly and take test shots: the score is highest when the star is a tiny point.",
-        "ru": "Поставь самую яркую звезду в центр. Медленно крути кольцо фокуса и делай тестовые кадры: оценка максимальна, когда звезда — крошечная точка."
+        "en": "Tap the brightest star to magnify it and turn the focus ring slowly: the score is highest when the star is a tiny point. Star not visible live? Take test shots.",
+        "ru": "Тапни самую яркую звезду, чтобы увеличить, и медленно крути кольцо фокуса: оценка максимальна, когда звезда — крошечная точка. Звезду вживую не видно? Делай тестовые снимки."
       },
       "why": {
         "aperture": {
@@ -127,8 +127,8 @@
       "interval": 5,
       "until": { "sun": -6, "label": { "en": "civil dawn", "ru": "гражданский рассвет" } },
       "focus": {
-        "en": "Pick a far bright light or building edge in the centre and turn the ring until it is sharpest.",
-        "ru": "Выбери далёкий яркий огонь или край здания в центре и крути кольцо до максимальной резкости."
+        "en": "Tap a far bright light or building edge and turn the ring until it is sharpest.",
+        "ru": "Тапни далёкий яркий огонь или край здания и крути кольцо до максимальной резкости."
       },
       "why": {
         "aperture": {
@@ -167,8 +167,8 @@
       "interval": 3,
       "until": { "hours": 1, "label": { "en": "in an hour", "ru": "через час" } },
       "focus": {
-        "en": "Focus on something far away in the centre (a hill, a building), then leave the ring alone.",
-        "ru": "Наведи резкость на что-то далёкое в центре (холм, здание) и больше не трогай кольцо."
+        "en": "Tap something far away (a hill, a building), focus on it, then leave the ring alone.",
+        "ru": "Тапни что-то далёкое (холм, здание), наведи по нему резкость и больше не трогай кольцо."
       },
       "why": {
         "aperture": {
@@ -206,8 +206,8 @@
       "interval": 20,
       "until": { "sun": -0.833, "plus_h": 1, "label": { "en": "an hour after sunrise", "ru": "через час после восхода" } },
       "focus": {
-        "en": "Focus on a bright star in the centre while it is still dark; don't touch the ring afterwards.",
-        "ru": "Наведи резкость по яркой звезде в центре, пока темно; потом кольцо не трогай."
+        "en": "Tap a bright star and focus on it while it is still dark; don't touch the ring afterwards.",
+        "ru": "Тапни яркую звезду и наведи по ней резкость, пока темно; потом кольцо не трогай."
       },
       "why": {
         "aperture": {

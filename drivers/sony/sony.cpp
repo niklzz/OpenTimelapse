@@ -25,6 +25,7 @@ enum : uint16_t {
     P_SAVE_DEST = 0xD222,     // 0x01 PC only, 0x10 card only, 0x11 PC + card (libgphoto2 "capturetarget")
     P_PC_IMAGE_SIZE = 0xD268, // 1 original, 2 = 2M
     P_WB = 0x5005,            // 2 auto, 4 daylight, 0x8012 color temperature, ...
+    P_MAGNIFIER = 0xD254,     // focus magnifier, see live_view()
 };
 const int64_t WB_AUTO = 2, WB_DAYLIGHT = 4;
 // Sony SDIO protocol: 0xC8 = "before 2020" (+/- steps only), 0x12C = "2020 and later" (absolute values)
@@ -32,6 +33,7 @@ const uint32_t SONY_PROTOCOL_3 = 0x12C;
 // libgphoto2: ZV-E10, ZV-1, A7R4... ignore the shutter for ~3 s after the session opens
 const int STARTUP_MS = 3000;
 const uint32_t CAPTURED_OBJECT = 0xFFFFC001;
+const uint32_t LIVE_VIEW = 0xFFFFC002;  // 1024x680 JPEG after a Sony header
 const uint32_t ISO_AUTO = 0xFFFFFF;
 const uint16_t FORMAT_JPEG = 0x3801;
 
@@ -385,4 +387,27 @@ bool SonyCamera::capture(double bulb_s, Frame* out) {
         if (!refresh()) return false;
     }
     return true;
+}
+
+bool SonyCamera::live_view(std::vector<uint8_t>& jpeg, double zoom, double x, double y) {
+    if (zoom > 1) {
+        // Focus magnifier 0xD254: magnification x10 << 32 | centre x << 16 | y on a 640x480 grid.
+        // It switches itself off 2-3 s later, so it is set again before every frame.
+        int64_t m = std::lround(zoom * 10), best = m;
+        if (auto* list = choices(P_MAGNIFIER))
+            for (int64_t v : *list)
+                if ((v >> 32) > 10 && std::llabs((v >> 32) - m) < std::llabs(best - m)) best = v >> 32;
+        auto at = [](double f, int n) { return int64_t(std::lround(std::min(1.0, std::max(0.0, f)) * n)); };
+        uint64_t v = uint64_t(best) << 32 | at(x, 640) << 16 | at(y, 480);
+        if (!control(OP_SET_VALUE, P_MAGNIFIER, int64_t(v), 8)) return fail("focus magnifier");
+        if (v != magnifier_) sleep_ms(300);  // a new area: let the camera draw it before the frame is taken
+        magnifier_ = v;
+    } else {
+        magnifier_ = 0;  // ponytail: a magnified view lingers 2-3 s; turning it off (0xFFFFFFFF) drops the session
+    }
+    std::vector<uint8_t> d;
+    if (ptp_.op(OP_GET_OBJECT, {LIVE_VIEW}, nullptr, &d) != 0x2001) return fail("live view");
+    for (size_t i = 0; i + 1 < d.size(); i++)  // a Sony header comes first, the JPEG starts at FF D8
+        if (d[i] == 0xFF && d[i + 1] == 0xD8) return jpeg.assign(d.begin() + i, d.end()), true;
+    return fail("live view: no JPEG");
 }
