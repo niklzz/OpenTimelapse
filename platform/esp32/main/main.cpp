@@ -3,8 +3,8 @@
 // Captive portal: every DNS name resolves to the box and unknown URLs redirect to the page, so phones open it
 // on their own after joining the Wi-Fi (iOS: "Log in to network" sheet).
 // Timelapse: the box shoots on its own (lapse task); the phone only starts, stops and watches. It survives a reboot.
-// USB console (same actions): info | iso <N|auto> | shutter <1/250|10|bulb> | capture [bulb_s] | clients |
-// camera <mac|none> | lapse [<interval_s> <frames> [bulb_s] | stop] | mem
+// USB console (same actions): info | iso <N|auto> | shutter <1/250|10|bulb> | aperture <f> | capture [bulb_s] | clients |
+// camera <mac|none> | lapse [<interval_s> <frames> [bulb_s] | stop] | place [lat,lon|none] | frame | mem
 #include <sys/socket.h>
 #include <sys/time.h>
 
@@ -30,6 +30,8 @@
 #include "lwip/etharp.h"
 #include "nvs.h"
 #include "nvs_flash.h"
+#include "rom/tjpgd.h"
+#include "exposure.h"
 #include "sony/sony.h"
 
 static const char* AP_SSID = "OpenTimelapse";
@@ -264,6 +266,48 @@ static uint32_t g_cam_at = 0;          // IP of the open session
 static std::mutex g_state_mx;          // guards the two below; never held while talking to the camera
 static std::vector<uint8_t> g_frame;   // last shot, reduced JPEG (lands in PSRAM)
 static std::string g_last_state;       // last good camera state JSON
+static double g_busy = -1;             // last shot: shutter press to image ready, s (long exposure NR check)
+static CameraState g_cs;               // last good camera state (auto exposure: current settings, ISO list)
+static float g_med_all = -1, g_med_top = -1;  // last shot: median brightness (sRGB 0..1) of all / the upper half
+
+// ---- frame brightness: the ROM JPEG decoder at 1/8 scale, one luma histogram for all, one for the upper half ----
+struct Jsrc { const std::vector<uint8_t>* j; size_t at; uint32_t all[256], top[256]; };
+static UINT jpeg_in(JDEC* d, BYTE* buf, UINT n) {
+    auto* s = (Jsrc*)d->device;
+    n = std::min<size_t>(n, s->j->size() - s->at);
+    if (buf) memcpy(buf, s->j->data() + s->at, n);
+    s->at += n;
+    return n;
+}
+static UINT jpeg_out(JDEC* d, void* bmp, JRECT* r) {
+    auto* s = (Jsrc*)d->device;
+    auto* p = (const uint8_t*)bmp;
+    unsigned half = (d->height >> 3) / 2;  // output rows are 1/8 of the image
+    for (unsigned y = r->top; y <= r->bottom; y++)
+        for (unsigned x = r->left; x <= r->right; x++, p += 3) {
+            uint8_t v = (54 * p[0] + 183 * p[1] + 19 * p[2]) >> 8;  // Rec.709 luma, as the page measures
+            s->all[v]++;
+            if (y < half) s->top[v]++;
+        }
+    return 1;
+}
+static float hist_median(const uint32_t* h) {
+    uint32_t n = 0, c = 0;
+    for (int v = 0; v < 256; v++) n += h[v];
+    for (int v = 0; v < 256; v++)
+        if ((c += h[v]) * 2 >= n) return v / 255.f;
+    return 1;
+}
+static bool jpeg_medians(const std::vector<uint8_t>& j, float* all, float* top) {
+    std::unique_ptr<Jsrc> s(new Jsrc{&j, 0, {}, {}});
+    std::unique_ptr<uint8_t[]> work(new uint8_t[4096]);
+    JDEC d;
+    if (jd_prepare(&d, jpeg_in, work.get(), 4096, s.get()) != JDR_OK || jd_decomp(&d, jpeg_out, 3) != JDR_OK)
+        return false;
+    *all = hist_median(s->all);
+    *top = hist_median(s->top);
+    return true;
+}
 
 static std::array<uint8_t, 16> pairing_guid() {
     std::array<uint8_t, 16> g{};
@@ -294,15 +338,21 @@ static std::string state_json(const CameraState& s, uint32_t ip) {
     char b[320];
     snprintf(b, sizeof b,
              "{\"ok\":true,\"camera\":\"" IPSTR "\",\"manual\":%d,\"shutter\":%g,\"iso\":%d,\"aperture\":%.1f,"
-             "\"mf\":%d,\"raw\":%d,\"battery\":%d,\"shots\":%ld,\"overheat\":%d,\"frame\":%u,\"isos\":[",
+             "\"mf\":%d,\"raw\":%d,\"battery\":%d,\"shots\":%ld,\"overheat\":%d,\"frame\":%u,\"busy\":%.1f,\"isos\":[",
              IP2STR((esp_ip4_addr_t*)&ip), s.manual_mode, s.shutter_s, s.iso, s.aperture, s.manual_focus, s.raw,
-             s.battery_pct, s.shots_left, s.overheating, (unsigned)frame_size());
+             s.battery_pct, s.shots_left, s.overheating, (unsigned)frame_size(), g_busy);
     std::string j = b;
     for (size_t i = 0; i < s.iso_values.size(); i++) j += (i ? "," : "") + std::to_string(s.iso_values[i]);
+    j += "],\"apertures\":[";
+    for (size_t i = 0; i < s.apertures.size(); i++) {
+        char f[24];
+        snprintf(f, sizeof f, "%s%g", i ? "," : "", s.apertures[i]);
+        j += f;
+    }
     return j + "]}";
 }
 
-// cmd: info | iso | shutter | capture. Opens the session if needed, drops it on any failure
+// cmd: info | iso | shutter | aperture | capture. Opens the session if needed, drops it on any failure
 // (the next call reconnects). Returns the camera state as JSON, or {"ok":false,"error":...}.
 static std::atomic<bool> g_lapse_on{false};
 static std::atomic<int> g_lapse_gen{0};  // bumped by every start/stop: a shot of an older run is not counted
@@ -339,18 +389,25 @@ static std::string camera_cmd(const char* cmd, const char* arg) {
     } else if (!strcmp(cmd, "shutter")) {
         const char* slash = arg ? strchr(arg, '/') : nullptr;
         ok = arg && c.set_shutter(!strcmp(arg, "bulb") ? 0 : slash ? atof(arg) / atof(slash + 1) : atof(arg));
+    } else if (!strcmp(cmd, "aperture")) {
+        ok = arg && c.set_aperture(atof(arg));
     } else if (!strcmp(cmd, "capture")) {
         Frame fr;
         ok = c.capture(arg ? atof(arg) : 0, &fr);
         if (ok && !fr.jpeg.empty()) {
+            float ma = -1, mt = -1;
+            jpeg_medians(fr.jpeg, &ma, &mt);
             std::lock_guard<std::mutex> ls(g_state_mx);
             g_frame.swap(fr.jpeg);
+            g_med_all = ma, g_med_top = mt;
         }
+        if (ok) g_busy = fr.busy_s;
     }
     CameraState s;
     if (ok && c.read(s)) {
         std::string j = state_json(s, ip);
         std::lock_guard<std::mutex> ls(g_state_mx);
+        g_cs = s;
         return g_last_state = j;
     }
     std::string e = c.error().empty() ? "bad argument" : c.error();
@@ -358,11 +415,51 @@ static std::string camera_cmd(const char* cmd, const char* arg) {
     return json_error(e);
 }
 
+// ---- where the box stands (for sunrise times): "lat,lon" in NVS lapse/place, set from the page ----
+static std::string place_json() {
+    nvs_handle_t h;
+    char v[48] = "";
+    size_t n = sizeof v;
+    if (nvs_open("lapse", NVS_READONLY, &h) == ESP_OK) {
+        if (nvs_get_str(h, "place", v, &n) != ESP_OK) v[0] = 0;
+        nvs_close(h);
+    }
+    float lat, lon;
+    if (sscanf(v, "%f,%f", &lat, &lon) != 2) return "{\"ok\":true,\"lat\":null}";
+    char b[80];
+    snprintf(b, sizeof b, "{\"ok\":true,\"lat\":%.6f,\"lon\":%.6f}", lat, lon);
+    return b;
+}
+
+// v: "lat,lon" (decimal degrees) or "none"
+static std::string place_cmd(const char* v) {
+    float lat = 0, lon = 0;
+    bool none = !strcmp(v, "none");
+    if (!none && (sscanf(v, "%f,%f", &lat, &lon) != 2 || lat < -90 || lat > 90 || lon < -180 || lon > 180))
+        return json_error("need latitude,longitude in degrees, e.g. 60.0424,30.4647");
+    nvs_handle_t h;
+    if (nvs_open("lapse", NVS_READWRITE, &h) != ESP_OK) return json_error("can't save");
+    char b[48];
+    snprintf(b, sizeof b, "%.6f,%.6f", lat, lon);
+    if (none) nvs_erase_key(h, "place");
+    else nvs_set_str(h, "place", b);
+    nvs_commit(h);
+    nvs_close(h);
+    return place_json();
+}
+
 // ---- timelapse: shoots every <interval> s (start to start) until <frames> good frames; kept in NVS ----
-struct LapseRun { float interval, bulb; int32_t frames, done; };  // NVS blob "lapse/run"; absent = not running
-static std::mutex g_lapse_mx;     // guards the four below
+struct LapseErr { char text[64]; int32_t n, first, last; };  // first/last: good frames done by then
+struct LapseRun {  // NVS blob "lapse/run"; absent = not running
+    float interval, bulb;
+    int32_t frames, done;
+    int32_t fails, skipped;  // failed slots; slots lost because the shot before ran over
+    int32_t ae_on, ae_top;   // auto exposure; measure the upper half (the sky) instead of the whole frame
+    Ae ae;
+    LapseErr errs[6];        // by kind; when they run out, the last one collects the rest
+};
+static std::mutex g_lapse_mx;     // guards the three below
 static LapseRun g_lapse{};
-static int g_lapse_fails = 0;
 static int64_t g_lapse_next = 0;  // esp_timer time of the next shot, us
 static std::string g_lapse_error;
 
@@ -371,23 +468,51 @@ static void lapse_save() {  // caller holds g_lapse_mx; on = keep the run, off =
     if (nvs_open("lapse", NVS_READWRITE, &h) != ESP_OK) return;
     if (g_lapse_on) nvs_set_blob(h, "run", &g_lapse, sizeof g_lapse);
     else nvs_erase_key(h, "run");
-    nvs_commit(h);  // ponytail: one small write per frame; NVS wear-levels, ~years at 1 frame/s
+    nvs_commit(h);  // ponytail: ~0.6 KB per frame, ~1.8 MB a night over 24 KB of NVS: ~1000 nights; split if it matters
     nvs_close(h);
 }
 
-static std::string lapse_json() {
-    std::lock_guard<std::mutex> l(g_lapse_mx);
-    double next = g_lapse_on ? (g_lapse_next - esp_timer_get_time()) / 1e6 : 0;
-    char b[200];
-    snprintf(b, sizeof b,
-             "{\"ok\":true,\"running\":%d,\"interval\":%g,\"frames\":%ld,\"bulb\":%g,\"done\":%ld,\"fails\":%d,"
-             "\"next\":%.1f,\"error\":",
-             (int)g_lapse_on, g_lapse.interval, (long)g_lapse.frames, g_lapse.bulb, (long)g_lapse.done, g_lapse_fails,
-             next > 0 ? next : 0);
-    return b + json_str(g_lapse_error) + "}";
+static void lapse_note(const std::string& e, bool slot) {  // caller holds g_lapse_mx
+    if (slot) g_lapse.fails++;
+    g_lapse_error = e;
+    LapseErr* x = nullptr;
+    for (auto& r : g_lapse.errs)
+        if (!r.n || !strncmp(r.text, e.c_str(), sizeof r.text - 1)) { x = &r; break; }
+    if (!x) {
+        x = &g_lapse.errs[5];
+        strlcpy(x->text, "other errors", sizeof x->text);
+    }
+    if (!x->n) strlcpy(x->text, e.c_str(), sizeof x->text), x->first = g_lapse.done;
+    x->n++;
+    x->last = g_lapse.done;
 }
 
-// v: "<interval>,<frames>[,<bulb>]" starts, "stop" stops, empty = status
+static std::string lapse_json() {
+    CameraState cs;
+    {
+        std::lock_guard<std::mutex> ls(g_state_mx);
+        cs = g_cs;
+    }
+    std::lock_guard<std::mutex> l(g_lapse_mx);
+    double next = g_lapse_on ? (g_lapse_next - esp_timer_get_time()) / 1e6 : 0;
+    char b[300];
+    snprintf(b, sizeof b,
+             "{\"ok\":true,\"running\":%d,\"interval\":%g,\"frames\":%ld,\"bulb\":%g,\"done\":%ld,\"fails\":%ld,"
+             "\"skipped\":%ld,\"next\":%.1f,\"ae\":%ld,\"t\":%g,\"iso\":%d,\"error\":",
+             (int)g_lapse_on, g_lapse.interval, (long)g_lapse.frames, g_lapse.bulb, (long)g_lapse.done,
+             (long)g_lapse.fails, (long)g_lapse.skipped, next > 0 ? next : 0, (long)g_lapse.ae_on, cs.shutter_s, cs.iso);
+    std::string j = b + json_str(g_lapse_error) + ",\"errors\":[";
+    for (auto& r : g_lapse.errs) {
+        if (!r.n) break;
+        snprintf(b, sizeof b, "%s{\"n\":%ld,\"first\":%ld,\"last\":%ld,\"e\":", j.back() == '[' ? "" : ",",
+                 (long)r.n, (long)r.first, (long)r.last);
+        j += b + json_str(r.text) + "}";
+    }
+    return j + "]}";
+}
+
+// v: "<interval>,<frames>[,<bulb>[,<top>,<smin>,<smax>,<imin>,<imax>]]" starts (the last five: auto exposure
+// limits; top = measure the sky), "stop" stops, empty = status
 static std::string lapse_cmd(const char* v) {
     if (v && !strcmp(v, "stop")) {
         std::lock_guard<std::mutex> l(g_lapse_mx);
@@ -396,15 +521,21 @@ static std::string lapse_cmd(const char* v) {
         lapse_save();
     } else if (v && *v) {
         LapseRun r{};
-        if (sscanf(v, "%f,%ld,%f", &r.interval, (long*)&r.frames, &r.bulb) < 2 || r.interval < 1 || r.frames < 1 ||
-            r.bulb < 0)
-            return json_error("need interval >= 1 s and frames >= 1");
+        int frames = 0, top = 0, imin = 0, imax = 0;
+        float smin = 0, smax = 0;
+        int n = sscanf(v, "%f,%d,%f,%d,%f,%f,%d,%d", &r.interval, &frames, &r.bulb, &top, &smin, &smax, &imin, &imax);
+        r.frames = frames;
+        if (n < 2 || r.interval < 1 || r.frames < 1 || r.bulb < 0) return json_error("need interval >= 1 s and frames >= 1");
         if (r.bulb > 0 && r.interval < r.bulb + 3)  // the camera needs ~2-3 s per frame on top of the exposure
             return json_error("interval must be at least the Bulb exposure + 3 s");
+        if (n == 8 && r.bulb == 0) {  // ponytail: no auto exposure for Bulb (beyond 30 s); add when night-day needs it
+            if (!(smin > 0 && smax >= smin && imin > 0 && imax >= imin)) return json_error("bad auto exposure limits");
+            r.ae_on = 1, r.ae_top = top;
+            r.ae.smin = smin, r.ae.smax = smax, r.ae.imin = imin, r.ae.imax = imax;
+        }
         std::lock_guard<std::mutex> l(g_lapse_mx);
         if (g_lapse_on) return json_error("a timelapse is already running");
         g_lapse = r;
-        g_lapse_fails = 0;
         g_lapse_error.clear();
         g_lapse_on = true;
         g_lapse_gen++;
@@ -419,6 +550,7 @@ static std::string json_error_text(const std::string& j) {  // "error" of a came
     a += 9;
     return j.substr(a, j.find('"', a) - a);
 }
+static bool json_ok(const std::string& j) { return j.rfind("{\"ok\":true", 0) == 0; }
 
 static void lapse_task(void*) {
     for (;;) {
@@ -435,7 +567,11 @@ static void lapse_task(void*) {
         auto mine = [&] { return g_lapse_on && g_lapse_gen == gen; };
         for (int64_t slot = 0; mine(); slot++) {
             int64_t due = t0 + slot * step;
-            if (esp_timer_get_time() > due + step) continue;  // the last shot overran a whole slot: skip it
+            if (esp_timer_get_time() > due + step) {  // the last shot overran a whole slot: skip it
+                std::lock_guard<std::mutex> l(g_lapse_mx);
+                g_lapse.skipped++;
+                continue;
+            }
             {
                 std::lock_guard<std::mutex> l(g_lapse_mx);
                 g_lapse_next = due;
@@ -444,19 +580,48 @@ static void lapse_task(void*) {
             if (!mine()) break;
             char arg[16];
             snprintf(arg, sizeof arg, "%g", bulb);
+            int64_t shot_at = esp_timer_get_time();
             std::string r = camera_cmd("capture", arg);
-            std::lock_guard<std::mutex> l(g_lapse_mx);
-            if (!mine()) break;  // stopped (or restarted) during the shot
-            if (r.rfind("{\"ok\":true", 0) == 0) {
-                g_lapse.done++;
-                g_lapse_error.clear();
-            } else {
-                g_lapse_fails++;  // failed slot: not counted, the next slot tries again (camera_cmd reconnects)
-                g_lapse_error = json_error_text(r);
+            double took = (esp_timer_get_time() - shot_at) / 1e6;
+            bool ok = json_ok(r);
+            CameraState cs;
+            float med = -1;
+            if (ok) {
+                std::lock_guard<std::mutex> ls(g_state_mx);
+                cs = g_cs;
+                med = g_lapse.ae_top ? g_med_top : g_med_all;  // ae_top is set once at start: read without the lock
             }
-            if (g_lapse.done >= g_lapse.frames) g_lapse_on = false;
-            lapse_save();
-            printf("\nlapse %ld/%ld %s\n", (long)g_lapse.done, (long)g_lapse.frames, g_lapse_error.c_str());
+            Exposure cur{cs.shutter_s, cs.iso}, next = cur;
+            {
+                std::lock_guard<std::mutex> l(g_lapse_mx);
+                if (!mine()) break;  // stopped (or restarted) during the shot
+                if (ok) {
+                    g_lapse.done++;
+                    g_lapse_error.clear();
+                    if (g_lapse.ae_on && med >= 0 && cur.t > 0 && cur.iso > 0)
+                        next = ae::step(g_lapse.ae, med, cur, cs.iso_values);
+                } else {
+                    lapse_note(json_error_text(r), true);  // failed slot: not counted, the next slot tries again
+                }
+                if (g_lapse.done >= g_lapse.frames) g_lapse_on = false;
+                lapse_save();
+                printf("\nlapse %ld/%ld %.1fs %gs ISO %d median %.2f ae %+.2f EV %s\n", (long)g_lapse.done,
+                       (long)g_lapse.frames, took, cur.t, cur.iso, med, g_lapse.ae.err, g_lapse_error.c_str());
+            }
+            // apply the next exposure between shots, without holding the run (the page keeps polling)
+            std::string e;
+            if (mine() && next.t != cur.t) {
+                snprintf(arg, sizeof arg, "%.6g", next.t);
+                if (!json_ok(r = camera_cmd("shutter", arg))) e = "auto exposure: " + json_error_text(r);
+            }
+            if (mine() && e.empty() && next.iso != cur.iso) {
+                snprintf(arg, sizeof arg, "%d", next.iso);
+                if (!json_ok(r = camera_cmd("iso", arg))) e = "auto exposure: " + json_error_text(r);
+            }
+            if (!e.empty()) {
+                std::lock_guard<std::mutex> l(g_lapse_mx);
+                lapse_note(e, false);
+            }
         }
     }
 }
@@ -475,6 +640,8 @@ static void lapse_resume() {  // a run that was going when the box lost power go
 
 // ---- web page ----
 extern const char index_html[] asm("_binary_index_html_start");
+extern const char profiles_json[] asm("_binary_timelapse_json_start");  // profiles/timelapse.json: scenes, lenses, cameras
+extern const char tz_json[] asm("_binary_tz_json_start");               // profiles/tz.json: time zone -> main city
 
 static uint32_t note_peer(httpd_req_t* req) {  // marks the asker as a browser, returns its IP (0 = unknown)
     sockaddr_storage a{};
@@ -503,6 +670,11 @@ static esp_err_t to_page(httpd_req_t* req, httpd_err_code_t) {
     return httpd_resp_send(req, "OpenTimelapse", HTTPD_RESP_USE_STRLEN);  // iOS wants a body to show the portal
 }
 
+static esp_err_t profiles(httpd_req_t* req) {
+    httpd_resp_set_type(req, "application/json");
+    return httpd_resp_send(req, req->uri[1] == 't' ? tz_json : profiles_json, HTTPD_RESP_USE_STRLEN);
+}
+
 static esp_err_t frame(httpd_req_t* req) {
     std::lock_guard<std::mutex> l(g_state_mx);
     if (g_frame.empty()) return httpd_resp_send_404(req);
@@ -529,11 +701,13 @@ static esp_err_t api(httpd_req_t* req) {
         out = save_camera_mac(v) ? clients_json(me) : json_error("bad MAC address");
     } else if (!strcmp(cmd, "lapse")) {
         out = lapse_cmd(has_v ? v : nullptr);
+    } else if (!strcmp(cmd, "place")) {
+        out = has_v ? place_cmd(v) : place_json();
     } else if (!strcmp(cmd, "state")) {
         out = camera_cmd("info", nullptr);
     } else if (!strcmp(cmd, "capture") && g_lapse_on) {
         out = json_error("a timelapse is running");
-    } else if (!strcmp(cmd, "iso") || !strcmp(cmd, "shutter") || !strcmp(cmd, "capture")) {
+    } else if (!strcmp(cmd, "iso") || !strcmp(cmd, "shutter") || !strcmp(cmd, "aperture") || !strcmp(cmd, "capture")) {
         // ponytail: during a timelapse this waits for the current shot (httpd is single-threaded)
         out = camera_cmd(cmd, has_v ? v : nullptr);
     } else {
@@ -554,6 +728,8 @@ static void start_web() {
     httpd_uri_t uris[] = {
         {.uri = "/", .method = HTTP_GET, .handler = page, .user_ctx = nullptr},
         {.uri = "/frame.jpg", .method = HTTP_GET, .handler = frame, .user_ctx = nullptr},
+        {.uri = "/profiles.json", .method = HTTP_GET, .handler = profiles, .user_ctx = nullptr},
+        {.uri = "/tz.json", .method = HTTP_GET, .handler = profiles, .user_ctx = nullptr},
         {.uri = "/api/*", .method = HTTP_GET, .handler = api, .user_ctx = nullptr},
         {.uri = "/api/*", .method = HTTP_POST, .handler = api, .user_ctx = nullptr},
     };
@@ -572,19 +748,26 @@ static void run(char* line) {
     char* arg = strtok(nullptr, " ");
     if (!cmd) return;
     if (!strcmp(cmd, "mem")) return print_mem();
+    if (!strcmp(cmd, "place")) return (void)printf("%s\n", (arg ? place_cmd(arg) : place_json()).c_str());
     if (!strcmp(cmd, "lapse")) {  // lapse 10 360 [bulb] -> "10,360,bulb"
         std::string v = arg ? arg : "";
         for (char* a; (a = strtok(nullptr, " "));) v += std::string(",") + a;
         return (void)printf("%s\n", lapse_cmd(v.c_str()).c_str());
     }
     if (!strcmp(cmd, "clients")) return (void)printf("%s\n", clients_json(0).c_str());
+    if (!strcmp(cmd, "frame")) {  // last shot as hex, to check the measurement on a computer
+        std::lock_guard<std::mutex> ls(g_state_mx);
+        printf("frame %u median %.3f top %.3f\n", (unsigned)g_frame.size(), g_med_all, g_med_top);
+        for (size_t i = 0; i < g_frame.size(); i++) printf(i % 64 == 63 ? "%02x\n" : "%02x", g_frame[i]);
+        return (void)printf("\nend\n");
+    }
     if (!strcmp(cmd, "camera") && arg) {
         printf("%s\n", save_camera_mac(arg) ? clients_json(0).c_str() : "bad MAC address");
         return;
     }
-    if (!strstr(" info iso shutter capture ", (std::string(" ") + cmd + " ").c_str())) {
-        printf("commands: info | iso <N|auto> | shutter <1/250|10|bulb> | capture [bulb_s] | clients |"
-               " camera <mac|none> | lapse [<interval_s> <frames> [bulb_s] | stop] | mem\n");
+    if (!strstr(" info iso shutter aperture capture ", (std::string(" ") + cmd + " ").c_str())) {
+        printf("commands: info | iso <N|auto> | shutter <1/250|10|bulb> | aperture <f> | capture [bulb_s] | clients |"
+               " camera <mac|none> | lapse [<interval_s> <frames> [bulb_s] | stop] | place [lat,lon|none] | frame | mem\n");
         return;
     }
     printf("%s\n", camera_cmd(cmd, arg).c_str());

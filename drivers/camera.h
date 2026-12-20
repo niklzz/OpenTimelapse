@@ -28,10 +28,12 @@ struct CameraState {
     bool raw = false;          // RAW is written to the card
     bool overheating = false;
     std::vector<int> iso_values;  // settable ISO values, as the camera reports them
+    std::vector<double> apertures;  // settable f-numbers (lens dependent); empty = fixed / unknown
 };
 
 struct Frame {
     std::vector<uint8_t> jpeg; // reduced-size JPEG of the last shot (camera keeps the original on card)
+    double busy_s = -1;        // shutter press to image ready; ~2x the exposure means long exposure NR is on
 };
 
 class Camera {
@@ -43,6 +45,7 @@ public:
     virtual bool read(CameraState& s) = 0;
     virtual bool set_iso(int iso) = 0;
     virtual bool set_shutter(double seconds) = 0;  // 0 = Bulb
+    virtual bool set_aperture(double f) = 0;        // nearest f-number the lens offers
     // Takes one shot. bulb_s is used when the shutter is Bulb. out may be null.
     virtual bool capture(double bulb_s, Frame* out) = 0;
     const std::string& error() const { return error_; }

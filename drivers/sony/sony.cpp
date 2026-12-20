@@ -24,7 +24,9 @@ enum : uint16_t {
     P_HALF_PRESS = 0xD2C1, P_RELEASE = 0xD2C2,
     P_SAVE_DEST = 0xD222,     // 0x01 PC only, 0x10 card only, 0x11 PC + card (libgphoto2 "capturetarget")
     P_PC_IMAGE_SIZE = 0xD268, // 1 original, 2 = 2M
+    P_WB = 0x5005,            // 2 auto, 4 daylight, 0x8012 color temperature, ...
 };
+const int64_t WB_AUTO = 2, WB_DAYLIGHT = 4;
 // Sony SDIO protocol: 0xC8 = "before 2020" (+/- steps only), 0x12C = "2020 and later" (absolute values)
 const uint32_t SONY_PROTOCOL_3 = 0x12C;
 // libgphoto2: ZV-E10, ZV-1, A7R4... ignore the shutter for ~3 s after the session opens
@@ -197,6 +199,14 @@ bool SonyCamera::prepare() {
         }
         if (!set_absolute(n.code, n.want, n.what)) return false;
     }
+    // Auto white balance changes colour from frame to frame (flicker in the video): fix it, but keep a WB
+    // the user picked on purpose. RAW keeps the choice open anyway.
+    if (prop(P_WB) == WB_AUTO) {
+        auto* list = choices(P_WB);
+        if (list && std::find(list->begin(), list->end(), WB_DAYLIGHT) != list->end() &&
+            !set_absolute(P_WB, WB_DAYLIGHT, "fixed white balance"))
+            return false;
+    }
     return true;
 }
 
@@ -247,6 +257,8 @@ bool SonyCamera::read(CameraState& s) {
             if (v > 0 && v < 0x1000000 && v != ISO_AUTO) s.iso_values.push_back(int(v));  // plain ISO only
     int64_t f = prop(P_FNUMBER);
     s.aperture = (f > 0 && f < 0xFFFE) ? f / 100.0 : -1;
+    if (auto* list = choices(P_FNUMBER))
+        for (int64_t v : *list) if (v > 0 && v < 0xFFFE) s.apertures.push_back(v / 100.0);
     s.battery_pct = int(prop(P_BATTERY));
     s.shots_left = long(prop(P_SHOTS_LEFT));
     s.manual_mode = prop(P_PROGRAM) == 1;
@@ -327,6 +339,16 @@ bool SonyCamera::set_shutter(double seconds) {
     return step_to(P_SHUTTER, shutter_seconds, target, shutter_sign_, "shutter speed");
 }
 
+bool SonyCamera::set_aperture(double f) {
+    auto* list = choices(P_FNUMBER);  // hundredths: f/1.4 = 140
+    if (!list) return fail("the lens offers no aperture control");
+    int64_t best = -1;
+    for (int64_t v : *list)
+        if (v > 0 && v < 0xFFFE && (best < 0 || std::fabs(v - f * 100) < std::fabs(best - f * 100))) best = v;
+    if (best < 0) return fail("the lens offers no aperture control");
+    return set_absolute(P_FNUMBER, best, "aperture");
+}
+
 bool SonyCamera::capture(double bulb_s, Frame* out) {
     long long since = now_ms() - connected_at_;
     if (since < STARTUP_MS) sleep_ms(int(STARTUP_MS - since));
@@ -334,6 +356,7 @@ bool SonyCamera::capture(double bulb_s, Frame* out) {
     double exposure = shutter_seconds(prop(P_SHUTTER));
     bool bulb = std::isinf(exposure);
     // half press -> full press -> (hold for bulb) -> release
+    long long pressed = now_ms();
     if (!control(OP_CONTROL, P_HALF_PRESS, 2, 2) || !control(OP_CONTROL, P_RELEASE, 2, 2))
         return fail("press shutter");
     if (bulb) sleep_ms(int(bulb_s * 1000));
@@ -348,6 +371,7 @@ bool SonyCamera::capture(double bulb_s, Frame* out) {
         ready = prop(P_OBJECTS, 0) & 0x8000;
     }
     if (!ready) return fail("no image from camera (AF could not lock? use MF)");
+    if (out) out->busy_s = (now_ms() - pressed) / 1000.0;
 
     // Download what the camera offers (over Wi-Fi: one reduced JPEG; the card keeps the original).
     // Always drain, or the camera keeps the buffer busy.

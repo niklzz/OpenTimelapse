@@ -1,0 +1,232 @@
+{
+  "about": "What the box knows about shooting timelapses. Scenes are recipes with limits and the reason for each; ISO limits name camera levels, apertures name lens choices, so a scene works with any camera and lens that has a profile. Texts: en + ru. {npf}, {iso}, {f} are filled in by the page. until: when to stop by default — sun altitude in degrees at the next dawn (-18 astronomical, -6 civil, -0.833 sunrise) plus plus_h hours, or simply hours from now.",
+
+  "cameras": {
+    "sony-zv-e10": {
+      "name": "Sony ZV-E10",
+      "pixel_um": 3.92,
+      "shutter_max": 30,
+      "menu": {
+        "nr_off": {
+          "en": "MENU → Camera Settings1 (red camera tab, 1) → Long Exposure NR → Off",
+          "ru": "MENU → «Настройки камеры 1» (красная вкладка с фотоаппаратом и цифрой 1) → «Шумоподав. длит. экспоз.» (в английском меню Long Exposure NR) → Выкл."
+        }
+      },
+      "iso": { "base": 100, "high_gain": 400, "clean": 1600, "good": 3200, "max_useful": 6400 },
+      "source": "Sensor class of the a6400 (photonstophotos PDR 10.53 vs 10.51, low-light ISO ~2480); switch to high conversion gain reported at ISO 400 for the a6400. Not yet measured on this camera."
+    }
+  },
+
+  "lenses": {
+    "sigma-16-f14-dc-dn": {
+      "name": "Sigma 16mm F1.4 DC DN | C",
+      "focal": 16,
+      "f_max": 1.4,
+      "f_stars": 2.0,
+      "f_sweet": 5.6,
+      "note": {
+        "en": "Sharp in the centre wide open; corners lose to coma and vignetting until about f/2.",
+        "ru": "В центре резкий уже на f/1.4; края страдают от комы и виньетирования примерно до f/2."
+      },
+      "source": "photozone.de, lenstip.com reviews"
+    },
+    "generic": {
+      "name": "Unknown lens",
+      "note": {
+        "en": "No profile for this lens: stars one stop down from wide open, landscapes at f/8.",
+        "ru": "Профиля объектива нет: для звёзд — на ступень закрыть от максимума, для пейзажа — f/8."
+      }
+    }
+  },
+
+  "checklist": {
+    "tripod": {
+      "en": "Camera on a sturdy tripod, legs locked, nothing hanging that wind can swing",
+      "ru": "Камера на крепком штативе, ноги зажаты, ничего не болтается на ветру"
+    },
+    "power": {
+      "en": "External power: USB power bank or dummy battery — the camera battery won't last the night",
+      "ru": "Внешнее питание: пауэрбанк по USB или фальш-батарея — родного аккумулятора на ночь не хватит"
+    },
+    "dew": {
+      "en": "Dew heater on the lens — on a cold or humid night the front glass fogs up within an hour",
+      "ru": "Подогрев объектива — холодной или влажной ночью линза запотевает за час"
+    },
+    "rain": {
+      "en": "Rain cover if the weather may turn",
+      "ru": "Чехол от дождя, если погода может испортиться"
+    },
+    "nr_off": {
+      "en": "Long exposure NR: Off (camera menu) — otherwise every frame takes twice as long",
+      "ru": "Шумоподавление длинной выдержки: Выкл. (меню камеры) — иначе каждый кадр снимается вдвое дольше"
+    },
+    "hood": {
+      "en": "Lens hood against stray light from lamps or the sun",
+      "ru": "Бленда от боковой засветки фонарями или солнцем"
+    },
+    "nd": {
+      "en": "ND filter for silky clouds (optional)",
+      "ru": "ND-фильтр для плавных облаков (по желанию)"
+    }
+  },
+
+  "scenes": [
+    {
+      "id": "stars",
+      "name": { "en": "Stars / Milky Way", "ru": "Звёзды / Млечный путь" },
+      "about": {
+        "en": "A dark night sky turning over the landscape. Moonless night, away from city lights.",
+        "ru": "Тёмное ночное небо вращается над пейзажем. Безлунная ночь, подальше от городской засветки."
+      },
+      "checklist": ["tripod", "power", "dew", "nr_off", "rain"],
+      "region": "top",
+      "target": 0.30,
+      "start": { "f": "stars", "shutter": 15, "iso": 3200 },
+      "aperture": "stars",
+      "shutter": { "min": 5, "max": 25, "npf_factor": 1.5, "gap": 3 },
+      "iso": { "min": "high_gain", "max": "good", "hard": "max_useful" },
+      "interval": "auto",
+      "until": { "sun": -18, "label": { "en": "astronomical dawn", "ru": "астрономический рассвет" } },
+      "focus": {
+        "en": "Put the brightest star in the centre. Turn the focus ring slowly and take test shots: the score is highest when the star is a tiny point.",
+        "ru": "Поставь самую яркую звезду в центр. Медленно крути кольцо фокуса и делай тестовые кадры: оценка максимальна, когда звезда — крошечная точка."
+      },
+      "why": {
+        "aperture": {
+          "en": "Wide open, the corners smear stars into little 'seagulls' (coma) and go dark. f/{f} gives point stars across the frame for about half a stop of light.",
+          "ru": "На открытой диафрагме по углам звёзды размазываются в «чаек» (кома) и темнеют. f/{f} даёт точки по всему кадру ценой примерно полступени света."
+        },
+        "shutter": {
+          "en": "Longer than about {npf} s and stars become short streaks as the sky turns (NPF rule for this lens and sensor, relaxed for video).",
+          "ru": "Длиннее примерно {npf} с — и звёзды становятся чёрточками, небо ведь вращается (правило NPF для этого объектива и сенсора, смягчённое для видео)."
+        },
+        "iso": {
+          "en": "Above ISO {iso} this sensor gains almost nothing: noise grows and bright stars clip. Brighten in RAW instead.",
+          "ru": "Выше ISO {iso} этот сенсор почти ничего не выигрывает: растёт шум, яркие звёзды выбивает. Лучше вытянуть в RAW."
+        },
+        "interval": {
+          "en": "The camera needs 2–3 s after each exposure to save it. A shorter interval skips frames; a much longer one makes the stars jump in the video.",
+          "ru": "Камере нужно 2–3 с после выдержки, чтобы сохранить кадр. Интервал короче — кадры пропадут; намного длиннее — звёзды в видео будут прыгать."
+        }
+      }
+    },
+    {
+      "id": "city",
+      "name": { "en": "City at night", "ru": "Город ночью" },
+      "about": {
+        "en": "Lights, traffic, a skyline. Bright enough for low ISO; car lights turn into smooth trails.",
+        "ru": "Огни, машины, панорама. Света хватает на низкий ISO; фары машин сливаются в плавные следы."
+      },
+      "checklist": ["tripod", "power", "hood", "nr_off"],
+      "region": "all",
+      "target": 0.38,
+      "start": { "f": "sweet", "shutter": 2, "iso": 400 },
+      "aperture": "sweet",
+      "shutter": { "min": 0.5, "max": 8, "gap": 2 },
+      "iso": { "min": "base", "max": "clean", "hard": "good" },
+      "interval": 5,
+      "until": { "sun": -6, "label": { "en": "civil dawn", "ru": "гражданский рассвет" } },
+      "focus": {
+        "en": "Pick a far bright light or building edge in the centre and turn the ring until it is sharpest.",
+        "ru": "Выбери далёкий яркий огонь или край здания в центре и крути кольцо до максимальной резкости."
+      },
+      "why": {
+        "aperture": {
+          "en": "f/{f} is where this lens is sharpest, and street lights get small star-bursts.",
+          "ru": "На f/{f} объектив самый резкий, а фонари получают аккуратные лучики."
+        },
+        "shutter": {
+          "en": "A shutter of a second or more smooths car lights into trails; it must still fit into the interval with time to save the frame.",
+          "ru": "Выдержка от секунды сглаживает фары в следы; но она должна влезать в интервал с запасом на сохранение кадра."
+        },
+        "iso": {
+          "en": "City light is bright: ISO {iso} or below keeps the shadows clean.",
+          "ru": "Городского света хватает: ISO {iso} и ниже — чистые тени."
+        },
+        "interval": {
+          "en": "The interval must be longer than the exposure plus ~2 s to save the frame, or frames are skipped.",
+          "ru": "Интервал должен быть больше выдержки плюс ~2 с на сохранение, иначе кадры пропадут."
+        }
+      }
+    },
+    {
+      "id": "clouds",
+      "name": { "en": "Clouds by day", "ru": "Облака днём" },
+      "about": {
+        "en": "Clouds racing over a landscape in daylight.",
+        "ru": "Облака бегут над пейзажем днём."
+      },
+      "checklist": ["tripod", "hood", "nd"],
+      "region": "all",
+      "target": 0.46,
+      "start": { "f": "sweet", "shutter": 0.004, "iso": 100 },
+      "aperture": "sweet",
+      "f_max_bright": 11,
+      "shutter": { "min": 0.00025, "max": 1, "gap": 1 },
+      "iso": { "min": "base", "max": "base", "hard": "high_gain" },
+      "interval": 3,
+      "until": { "hours": 1, "label": { "en": "in an hour", "ru": "через час" } },
+      "focus": {
+        "en": "Focus on something far away in the centre (a hill, a building), then leave the ring alone.",
+        "ru": "Наведи резкость на что-то далёкое в центре (холм, здание) и больше не трогай кольцо."
+      },
+      "why": {
+        "aperture": {
+          "en": "f/{f} keeps everything from near to far sharp; much smaller apertures get soft from diffraction.",
+          "ru": "f/{f} даёт резкость от ближнего до дальнего плана; сильнее закрывать — мылит дифракция."
+        },
+        "shutter": {
+          "en": "In daylight the shutter is short and clouds look a bit jerky; an ND filter allows a longer, smoother exposure.",
+          "ru": "Днём выдержка короткая, и облака двигаются чуть рывками; ND-фильтр позволит выдержку длиннее и движение плавнее."
+        },
+        "iso": {
+          "en": "Base ISO {iso} gives the cleanest picture and the most room for bright skies.",
+          "ru": "Базовый ISO {iso} — самая чистая картинка и больше всего запаса для яркого неба."
+        },
+        "interval": {
+          "en": "2–5 s: fast clouds need short intervals, slow ones longer. Too long and the motion jumps.",
+          "ru": "2–5 с: быстрым облакам — короче, медленным — длиннее. Слишком длинный интервал — движение скачет."
+        }
+      }
+    },
+    {
+      "id": "night-day",
+      "name": { "en": "Night → day", "ru": "Ночь → день" },
+      "about": {
+        "en": "From stars to sunrise in one shot. The light changes many thousand times, so the exposure has to follow it.",
+        "ru": "От звёзд до рассвета одним планом. Свет меняется в тысячи раз, и экспозиция должна идти за ним."
+      },
+      "checklist": ["tripod", "power", "dew", "nr_off", "rain"],
+      "region": "top",
+      "target": 0.30,
+      "start": { "f": "stars", "shutter": 15, "iso": 3200 },
+      "aperture": "stars",
+      "shutter": { "min": 0.00025, "max": 20, "npf_factor": 1.5, "gap": 3 },
+      "iso": { "min": "base", "max": "good", "hard": "max_useful" },
+      "interval": 20,
+      "until": { "sun": -0.833, "plus_h": 1, "label": { "en": "an hour after sunrise", "ru": "через час после восхода" } },
+      "focus": {
+        "en": "Focus on a bright star in the centre while it is still dark; don't touch the ring afterwards.",
+        "ru": "Наведи резкость по яркой звезде в центре, пока темно; потом кольцо не трогай."
+      },
+      "why": {
+        "aperture": {
+          "en": "The night part needs a wide aperture; f/{f} keeps corner stars as points.",
+          "ru": "Ночной части нужна открытая диафрагма; f/{f} сохраняет звёзды по углам точками."
+        },
+        "shutter": {
+          "en": "At night: no longer than about {npf} s, or stars streak.",
+          "ru": "Ночью — не длиннее примерно {npf} с, иначе звёзды смажутся."
+        },
+        "iso": {
+          "en": "Night frames: above ISO {iso} only noise grows.",
+          "ru": "Ночные кадры: выше ISO {iso} растёт только шум."
+        },
+        "interval": {
+          "en": "The night exposure (up to {npf} s) plus saving time must fit the interval; 15–30 s is usual for night-to-day.",
+          "ru": "Ночная выдержка (до {npf} с) плюс сохранение должны влезать в интервал; для ночь→день обычно 15–30 с."
+        }
+      }
+    }
+  ]
+}

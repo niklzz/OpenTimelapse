@@ -6,62 +6,404 @@
 <style>
   /* dark, dim red: keeps night vision in the field */
   body { margin: 0; padding: 16px; background: #000; color: #d33; font: 16px/1.4 system-ui, sans-serif; }
-  h1 { font-size: 20px; margin: 0 0 12px; }
-  dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 16px; margin: 0 0 16px; }
+  header { display: flex; justify-content: space-between; align-items: center; margin: 0 0 12px; }
+  h1 { font-size: 20px; margin: 0; }
+  h2 { font-size: 16px; margin: 24px 0 8px; }
+  dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 16px; margin: 0 0 12px; }
   dt { color: #822; }
   dd { margin: 0; }
   .warn { color: #f66; font-weight: 600; }
+  .ok { color: #d33; font-weight: 600; }
   label { display: block; margin: 0 0 10px; color: #822; }
   select, input, button { width: 100%; box-sizing: border-box; margin-top: 4px; padding: 10px; font-size: 16px;
     background: #110000; color: #d33; border: 1px solid #511; border-radius: 6px; }
   button { background: #400; font-weight: 600; }
+  button.alt { background: #110000; }
   button:disabled { opacity: .5; }
+  .row { display: flex; gap: 8px; }
+  .tabs button, #lang button { margin: 0; }
+  #lang { display: flex; gap: 4px; }
+  #lang button { width: auto; padding: 4px 10px; font-size: 14px; }
+  .on { background: #600; border-color: #d33; }
   #msg { min-height: 1.4em; }
   [hidden] { display: none !important; }
-  img { width: 100%; margin-top: 12px; border-radius: 6px; filter: brightness(.6); }
-  h2 { font-size: 16px; margin: 24px 0 8px; }
-  #clients label { display: flex; align-items: center; gap: 10px; color: #d33; font-family: ui-monospace, monospace; font-size: 14px; }
-  #clients input { width: auto; margin: 0; accent-color: #d33; }
+  img, canvas { width: 100%; margin-top: 12px; border-radius: 6px; filter: brightness(.6); }
   .note { color: #822; font-size: 14px; }
+  .card { text-align: left; font-weight: 400; margin-bottom: 8px; }
+  .card b { display: block; font-size: 18px; }
+  #checks label, #clients label { display: flex; align-items: center; gap: 10px; color: #d33; }
+  #checks input, #clients input { width: auto; margin: 0; accent-color: #d33; flex: none; filter: brightness(.6); }
+  #clients label { font-family: ui-monospace, monospace; font-size: 14px; }
+  details { margin: 12px 0; }
+  summary { color: #822; }
+  .bar { height: 14px; background: #200; border-radius: 4px; margin-top: 8px; overflow: hidden; }
+  .bar div { height: 100%; background: #a22; }
+  #lapse { white-space: pre-line; } #lapseErrs { margin: 0 0 12px; padding-left: 20px; }
   #check { position: fixed; inset: 0; background: #000e; padding: 24px; overflow: auto; }
-  #check div { border: 2px solid #f44; border-radius: 10px; padding: 18px; max-width: 520px; margin: 10vh auto 0; }
+  #check > div { border: 2px solid #f44; border-radius: 10px; padding: 18px; max-width: 520px; margin: 10vh auto 0; }
   #check h2 { font-size: 22px; margin: 0 0 12px; color: #f66; }
   #check ul { margin: 0 0 18px; padding-left: 20px; font-size: 18px; line-height: 1.5; }
-  #check button + button { background: #110000; }
 </style>
-<h1>OpenTimelapse</h1>
-<dl id="state"><dt>Camera</dt><dd>…</dd></dl>
-<label>ISO <select id="iso"></select></label>
-<label>Shutter <select id="shutter"></select></label>
-<label id="bulbrow" hidden>Bulb exposure, s <input id="bulb" type="number" value="10" min="1" inputmode="numeric"></label>
-<button id="shot">Test shot</button>
+<header><h1>OpenTimelapse</h1><span id="lang"><button data-l="en">EN</button><button data-l="ru">RU</button></span></header>
+<div class="row tabs"><button id="tabGuided" data-t="guided"></button><button id="tabManual" class="alt" data-t="manual"></button></div>
+<dl id="state"></dl>
 <p id="msg"></p>
-<h2>Timelapse</h2>
-<label>Interval, s <input id="every" type="number" value="10" min="1" step="any" inputmode="decimal"></label>
-<label>Frames <input id="count" type="number" value="360" min="1" inputmode="numeric"></label>
-<p class="note" id="plan"></p>
-<button id="go">Start timelapse</button>
-<p id="lapse"></p>
+
+<section id="guided">
+  <div data-step="0">
+    <h2 data-t="s_scene"></h2>
+    <div id="scenes"></div>
+  </div>
+  <div data-step="1">
+    <h2 data-t="s_prep"></h2>
+    <div id="checks"></div>
+  </div>
+  <div data-step="2">
+    <h2 data-t="s_length"></h2>
+    <p class="note" id="wPlace"></p>
+    <details id="wPlaceBox"><summary data-t="place_set"></summary>
+      <label><span data-t="place_hint"></span> <input id="wCoords" placeholder="48.858370, 2.294481" inputmode="decimal"></label>
+      <button id="wPlaceSave" class="alt" data-t="save"></button>
+    </details>
+    <label><span data-t="until"></span> <input id="wUntil" type="time"></label>
+    <p class="note" id="wUntilWhy"></p>
+    <label><span data-t="interval_s"></span> <input id="wEvery" type="number" min="1" step="any" inputmode="decimal"></label>
+    <p class="note" id="wPlan"></p>
+  </div>
+  <div data-step="3">
+    <h2 data-t="s_expose"></h2>
+    <p class="note" data-t="expose_help"></p>
+    <button id="wShot" data-t="test_shot"></button>
+    <p id="wExpo"></p>
+    <div id="wOffers"></div>
+    <div class="row"><button id="wDarker" class="alt" data-t="darker"></button><button id="wBrighter" class="alt" data-t="brighter"></button></div>
+    <details><summary data-t="by_hand"></summary>
+      <label><span data-t="aperture"></span> <select id="wF"></select></label>
+      <label><span data-t="shutter"></span> <select id="wT"></select></label>
+      <label>ISO <select id="wIso"></select></label>
+    </details>
+    <img id="wFrame" alt="" hidden>
+  </div>
+  <div data-step="4">
+    <h2 data-t="s_focus"></h2>
+    <p class="note" id="wFocusHelp"></p>
+    <button id="wFocusShot" data-t="test_shot"></button>
+    <p id="wScore"></p>
+    <div class="bar"><div id="wBar" style="width:0"></div></div>
+    <canvas id="wCrop" hidden></canvas>
+  </div>
+  <div data-step="5">
+    <h2 data-t="s_start"></h2>
+    <dl id="wSummary"></dl>
+    <button id="wGo" data-t="start"></button>
+  </div>
+  <div class="row"><button id="wBack" class="alt" data-t="back"></button><button id="wNext" data-t="next"></button></div>
+</section>
+
+<section id="manual" hidden>
+  <label>ISO <select id="iso"></select></label>
+  <label><span data-t="shutter"></span> <select id="shutter"></select></label>
+  <label><span data-t="aperture"></span> <select id="aperture"></select></label>
+  <label id="bulbrow" hidden><span data-t="bulb_s"></span> <input id="bulb" type="number" value="10" min="1" inputmode="numeric"></label>
+  <button id="shot" data-t="test_shot"></button>
+  <h2 data-t="timelapse"></h2>
+  <label><span data-t="interval_s"></span> <input id="every" type="number" value="10" min="1" step="any" inputmode="decimal"></label>
+  <label><span data-t="frames"></span> <input id="count" type="number" value="360" min="1" inputmode="numeric"></label>
+  <p class="note" id="plan"></p>
+  <label><input id="ae" type="checkbox" checked> <span data-t="ae_box"></span></label>
+  <button id="go" data-t="start"></button>
+</section>
+
+<section id="run">
+  <p id="lapse"></p>
+  <ul id="lapseErrs" class="note"></ul>
+  <button id="stop" data-t="stop" hidden></button>
+  <img id="frame" alt="" hidden>
+</section>
+
 <section id="check" hidden><div>
   <h2 id="checkTitle"></h2>
   <ul id="checkList"></ul>
   <button id="checkYes"></button>
-  <button id="checkNo"></button>
+  <button id="checkNo" class="alt"></button>
 </div></section>
-<img id="frame" alt="">
-<h2>Network</h2>
-<p class="note">Pick which device is the camera. The box remembers its MAC, so the camera is found whatever IP it gets.</p>
+
+<h2 data-t="network"></h2>
+<p class="note" data-t="network_note"></p>
 <div id="clients"></div>
+
+<script id="math">
+// Exposure knowledge as plain functions (no page access): `make test` runs them in node.
+const LapseMath = (() => {
+  const SHUTTERS = ["30", "25", "20", "15", "13", "10", "8", "6", "5", "4", "3.2", "2.5", "2", "1.6", "1.3", "1",
+    "0.8", "0.6", "0.5", "0.4", "1/3", "1/4", "1/5", "1/6", "1/8", "1/10", "1/13", "1/15", "1/20", "1/25", "1/30", "1/40",
+    "1/50", "1/60", "1/80", "1/100", "1/125", "1/160", "1/200", "1/250", "1/320", "1/400", "1/500", "1/640", "1/800",
+    "1/1000", "1/1250", "1/1600", "1/2000", "1/2500", "1/3200", "1/4000"];
+  const seconds = s => s == "bulb" ? 0 : s.includes("/") ? 1 / +s.split("/")[1] : +s;
+  const lin = v => v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;  // sRGB -> linear light
+  const ev = (t, iso, f) => Math.log2(t * iso / (f * f));                    // bigger = brighter frame
+  const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
+  // ratio-nearest; a cap keeps the pick at or below it (a shutter must not outgrow its limit)
+  const nearest = (list, x, cap = Infinity) => {
+    const ok = list.filter(v => v <= cap * 1.001);
+    return (ok.length ? ok : [Math.min(...list)]).reduce((b, v) => Math.abs(Math.log(v / x)) < Math.abs(Math.log(b / x)) ? v : b);
+  };
+  // NPF rule: longest exposure (s) with point stars; factor > 1 relaxes it for video, which is viewed smaller
+  const npf = (focal, f, pixel, factor = 1) => factor * (35 * f + 30 * pixel) / focal;
+  const fill = (s, vars) => s.replace(/\{(\w+)\}/g, (m, k) => k in vars ? vars[k] : m);
+  const fmtT = t => t >= 0.3 ? `${+t.toFixed(1)}″` : `1/${Math.round(1 / t)}`;
+
+  // lens profile by focal length + widest aperture; unknown lenses get rules of thumb
+  function lensFor(profiles, focal, fmax) {
+    for (const [id, l] of Object.entries(profiles.lenses))
+      if (l.focal && Math.abs(l.focal - focal) < 0.5 && Math.abs(l.f_max - fmax) < 0.05) return { id, ...l };
+    const g = profiles.lenses.generic;
+    return { id: "generic", ...g, focal: focal || 24, f_max: fmax || 2.8,
+             f_stars: fmax && fmax < 2.8 ? +(fmax * Math.SQRT2).toFixed(1) : fmax || 2.8, f_sweet: 8 };
+  }
+
+  const isoOf = (cam, v) => typeof v == "number" ? v : cam.iso[v];
+  function limits(scene, cam, lens, interval) {
+    const f = scene.aperture == "stars" ? lens.f_stars : scene.aperture == "sweet" ? lens.f_sweet : scene.aperture;
+    const sh = scene.shutter, gap = sh.gap || 2;
+    const npfS = sh.npf_factor ? npf(lens.focal, f, cam.pixel_um, sh.npf_factor) : Infinity;
+    const room = interval > 0 ? interval - gap : Infinity;
+    return { f, gap, npf: npfS, smin: sh.min, smax: Math.max(sh.min, Math.min(sh.max, npfS, cam.shutter_max, room)),
+             imin: isoOf(cam, scene.iso.min), imax: isoOf(cam, scene.iso.max), ihard: isoOf(cam, scene.iso.hard) };
+  }
+
+  // m: last frame {t, iso, f, median (sRGB 0..1)}; o: {offset EV (taste), interval, isos, apertures}.
+  // Shutter first (within the scene's limits), then ISO, aperture only when there is too much light.
+  function expose(scene, cam, lens, m, o = {}) {
+    const L = limits(scene, cam, lens, o.interval);
+    const shutters = SHUTTERS.map(seconds);
+    const isos = o.isos && o.isos.length ? o.isos : [100, 200, 400, 800, 1600, 3200, 6400, 12800];
+    const fs = o.apertures && o.apertures.length ? o.apertures : [L.f];
+    const clipped = m.median < 0.01 || m.median > 0.99;  // the measure is unreliable: step hard, then re-shoot
+    const delta = clamp(Math.log2(lin(scene.target) / lin(clamp(m.median, 0.004, 0.996))), -5, 5) + (o.offset || 0);
+    const need = ev(m.t, m.iso, m.f) + delta;
+    let f = nearest(fs, L.f), t = clamp(2 ** need * f * f / L.imin, L.smin, L.smax);
+    if (t == L.smin && scene.f_max_bright)  // still too bright at the shortest shutter: stop down
+      f = nearest(fs, clamp(Math.sqrt(t * L.imin / 2 ** need), f, scene.f_max_bright), scene.f_max_bright);
+    t = nearest(shutters, t, L.smax);  // snap the shutter first, then let ISO make up the difference
+    const r = { t, iso: nearest(isos, clamp(2 ** need * f * f / t, L.imin, L.imax), L.imax), f };
+    r.short = need - ev(r.t, r.iso, r.f);  // > 0: darker than the target
+    r.delta = delta; r.clipped = clipped; r.limits = L; r.offers = [];
+    if (r.short > 0.4) {  // the recipe ran out: offer the two ways to get brighter, each with its price
+      const iso2 = nearest(isos, r.iso * 2 ** r.short, L.ihard);
+      if (iso2 > r.iso) r.offers.push({ why: "iso", t: r.t, iso: iso2, f: r.f, short: need - ev(r.t, iso2, r.f) });
+      const cap = Math.min(cam.shutter_max, o.interval > 0 ? o.interval - L.gap : cam.shutter_max);
+      const t2 = nearest(shutters, r.t * 2 ** r.short, cap);
+      if (t2 > r.t) r.offers.push({ why: "shutter", t: t2, iso: r.iso, f: r.f, short: need - ev(t2, r.iso, r.f) });
+    }
+    return r;
+  }
+
+  // which of the user's settings leave the recipe: keys of scene.why
+  function checks(scene, cam, lens, s, interval) {
+    const L = limits(scene, cam, lens, 0), out = [];
+    if (scene.aperture == "stars" ? s.f < L.f - 0.05 : Math.abs(Math.log2(s.f / L.f)) > 1.01) out.push("aperture");
+    if (s.t > Math.min(scene.shutter.max, L.npf) * 1.05) out.push("shutter");
+    if (s.iso > L.imax * 1.05) out.push("iso");
+    if (interval > 0 && interval < s.t + L.gap) out.push("interval");
+    return out;
+  }
+
+  // Next moment after `now` (ms) the sun rises through altitude h0 degrees: -18 astronomical dawn, -6 civil,
+  // -0.833 sunrise. Sunrise equation (NOAA / Wikipedia), good to a minute or two; null in polar night/day.
+  function nextDawn(now, lat, lon, h0) {
+    const d = Math.PI / 180, day0 = Math.floor(now / 864e5 + 2440587.5 - 2451545 + 0.0008);  // days since J2000
+    for (let n = day0 - 1; n <= day0 + 2; n++) {
+      const J = n - lon / 360, M0 = (357.5291 + 0.98560028 * J) % 360;
+      const C = 1.9148 * Math.sin(M0 * d) + 0.02 * Math.sin(2 * M0 * d) + 0.0003 * Math.sin(3 * M0 * d);
+      const L = (M0 + C + 180 + 102.9372) % 360;
+      const transit = 2451545 + J + 0.0053 * Math.sin(M0 * d) - 0.0069 * Math.sin(2 * L * d);
+      const dec = Math.asin(Math.sin(L * d) * Math.sin(23.4397 * d));
+      const cosw = (Math.sin(h0 * d) - Math.sin(lat * d) * Math.sin(dec)) / (Math.cos(lat * d) * Math.cos(dec));
+      if (Math.abs(cosw) > 1) continue;
+      const rise = (transit - Math.acos(cosw) / d / 360 - 2440587.5) * 864e5;
+      if (rise > now) return rise;
+    }
+    return null;
+  }
+  // "48.858370, 2.294481" (also with ; or a space, a degree sign) -> {lat, lon} or null
+  function coords(s) {
+    const m = String(s).replace(/°/g, "").trim().match(/^(-?\d{1,2}(?:\.\d+)?)\s*[,;\s]\s*(-?\d{1,3}(?:\.\d+)?)$/);
+    if (!m) return null;
+    const lat = +m[1], lon = +m[2];
+    return Math.abs(lat) <= 90 && Math.abs(lon) <= 180 ? { lat, lon } : null;
+  }
+
+  // Long exposure NR shoots a dark frame as long as the exposure right after it: press-to-ready ~2x.
+  // true / false, or null when the exposure is too short to tell
+  const nrOn = (exposure, busy) => exposure >= 2 && busy > 0 ? busy > 1.5 * exposure + 1 : null;
+
+  // median brightness (sRGB 0..1) of RGBA pixels; region "top" = upper half (the sky)
+  function median(px, w, h, region) {
+    const hist = new Uint32Array(256), rows = region == "top" ? Math.ceil(h / 2) : h;
+    for (let i = 0; i < w * rows; i++) hist[Math.round(0.2126 * px[4 * i] + 0.7152 * px[4 * i + 1] + 0.0722 * px[4 * i + 2])]++;
+    for (let v = 0, n = 0; v < 256; v++) if ((n += hist[v]) * 2 >= w * rows) return v / 255;
+    return 1;
+  }
+
+  // focus score: mean squared Laplacian of the luma (higher = sharper)
+  function sharpness(px, w, h) {
+    const y = i => 0.2126 * px[4 * i] + 0.7152 * px[4 * i + 1] + 0.0722 * px[4 * i + 2];
+    let s = 0;
+    for (let r = 1; r < h - 1; r++)
+      for (let c = 1; c < w - 1; c++) {
+        const i = r * w + c, l = 4 * y(i) - y(i - 1) - y(i + 1) - y(i - w) - y(i + w);
+        s += l * l;
+      }
+    return s / ((w - 2) * (h - 2));
+  }
+
+  // EXIF from a JPEG: exposure time, f-number, ISO, focal length, lens model
+  function exif(buf) {
+    const v = new DataView(buf), out = {};
+    if (v.byteLength < 4 || v.getUint16(0) != 0xFFD8) return out;
+    let o = 2;
+    while (o + 10 < v.byteLength) {
+      const marker = v.getUint16(o), len = v.getUint16(o + 2);
+      if (marker == 0xFFE1 && v.getUint32(o + 4) == 0x45786966) break;  // "Exif"
+      if ((marker & 0xFF00) != 0xFF00 || marker == 0xFFDA) return out;
+      o += 2 + len;
+    }
+    if (o + 10 >= v.byteLength) return out;
+    const b = o + 10, le = v.getUint16(b) == 0x4949;
+    const u16 = p => v.getUint16(b + p, le), u32 = p => v.getUint32(b + p, le);
+    const ifd = (p, fn) => { for (let i = 0, n = u16(p); i < n; i++) { const e = p + 2 + 12 * i; fn(u16(e), u32(e + 4), e + 8); } };
+    const rat = p => u32(p) / u32(p + 4);
+    let sub = 0;
+    ifd(u32(4), (tag, n, at) => { if (tag == 0x8769) sub = u32(at); });
+    if (sub) ifd(sub, (tag, n, at) => {
+      if (tag == 0x829A) out.t = rat(u32(at));
+      if (tag == 0x829D) out.f = rat(u32(at));
+      if (tag == 0x8827) out.iso = u16(at);
+      if (tag == 0x920A) out.focal = rat(u32(at));
+      if (tag == 0xA434) {
+        const p = n > 4 ? u32(at) : at;
+        out.lens = Array.from({ length: n }, (_, k) => String.fromCharCode(v.getUint8(b + p + k))).join("").replace(/\0.*$/, "");
+      }
+    });
+    return out;
+  }
+
+  return { SHUTTERS, seconds, lin, ev, nearest, npf, fill, fmtT, lensFor, limits, expose, checks, nrOn, nextDawn, coords,
+           median, sharpness, exif };
+})();
+</script>
+
 <script>
 const $ = id => document.getElementById(id);
-const SHUTTERS = ["bulb", "30", "25", "20", "15", "13", "10", "8", "6", "5", "4", "3.2", "2.5", "2", "1.6", "1.3", "1",
-  "0.8", "0.6", "0.5", "0.4", "1/3", "1/4", "1/5", "1/6", "1/8", "1/10", "1/13", "1/15", "1/20", "1/25", "1/30", "1/40",
-  "1/50", "1/60", "1/80", "1/100", "1/125", "1/160", "1/200", "1/250", "1/320", "1/400", "1/500", "1/640", "1/800",
-  "1/1000", "1/1250", "1/1600", "1/2000", "1/2500", "1/3200", "1/4000"];
-const seconds = s => s == "bulb" ? 0 : s.includes("/") ? 1 / +s.split("/")[1] : +s;
-$("shutter").innerHTML = SHUTTERS.map(s => `<option value="${s}">${s == "bulb" ? "Bulb" : s.includes("/") ? s : s + "″"}</option>`).join("");
+const M = LapseMath;
 
-let busy = false;
+// ---- two languages: static text via data-t, the rest via t() ----
+const STR = {
+  en: {
+    guided: "Guided", manual: "Manual", s_scene: "1. What are you shooting?", s_prep: "2. Get ready",
+    s_length: "3. Until when", s_expose: "4. Aim and test shot", s_focus: "5. Focus", s_start: "6. Start",
+    until: "Shoot until", place_set: "Set the place", place_hint: "Coordinates, as Maps copies them", save: "Save",
+    place_box: "Place: {c}", place_tz: "Place guessed from the time zone {tz} — set it for an exact dawn time",
+    place_none: "Place unknown — set it to stop at dawn", bad_coords: "Can't read that — like 48.858370, 2.294481",
+    until_why: "{l}, {d}", today: "today", tomorrow: "tomorrow", redo: "The interval changed — take a new test shot.",
+    expose_help: "Point the camera, take a test shot. The box measures it and picks the settings for this scene; repeat until it says the exposure is right.",
+    test_shot: "Test shot", darker: "Darker", brighter: "Brighter", by_hand: "Set by hand", aperture: "Aperture",
+    shutter: "Shutter", interval_s: "Interval, s", frames: "Frames", start: "Start timelapse",
+    stop: "Stop timelapse", back: "Back", next: "Next", timelapse: "Timelapse", bulb_s: "Bulb exposure, s",
+    network: "Network", network_note: "Pick which device is the camera. The box remembers its MAC, so the camera is found whatever IP it gets.",
+    camera: "Camera", mode: "Mode", focus: "Focus", battery: "Battery", card: "Card", heat: "Heat",
+    not_m: "not M", af: "AF", yes: "yes", no: "no", shots_left: "{n} shots left", overheating: "OVERHEATING",
+    looking: "looking for the camera…", setting: "setting the camera…", shooting: "shooting {s}…", checking: "checking the camera…",
+    unreachable: "box not reachable",
+    measured: "Brightness {m}% (aim {a}%).", exp_ok: "✓ Exposure is right.", exp_next: "Next test shot: {s}.",
+    exp_clipped: "Far too dark or too bright to measure — take another test shot.",
+    exp_short: "The recipe can't make it brighter by {ev} EV — pick a way below, or brighten it later in RAW.",
+    offer_iso: "Brighter with ISO {iso} (more noise)", offer_shutter: "Brighter with {t} (stars streak / more motion blur)",
+    lens: "Lens", settings: "Settings", scene: "Scene", length: "Length",
+    plan: "{h} of shooting, {n} frames → {v} s of video at 24 fps", ends: "ends ≈ {c}",
+    focus_score: "Sharpness {p}% of the best so far", focus_best: "Sharpest so far ✓",
+    sure: "Are you sure? Usually it's done differently", keep_mine: "Yes, I mean it", use_rec: "Use the recommended",
+    before: "Before you start", sure_start: "Sure? Start with these problems?", start_anyway: "Start anyway",
+    yes_start: "Yes, start", cancel: "Cancel", stop_q: "Stop the timelapse?", yes_stop: "Yes, stop", keep_shooting: "No, keep shooting",
+    not_done: "Not done: {x}", no_test: "Exposure not checked with a test shot.",
+    nr_on: "Long exposure NR is ON: after every frame the camera shoots a dark frame just as long, so each frame takes twice as long. Turn it off: {p}",
+    nr_ok: "Long exposure NR is off ✓", nr_seen_off: "checked by the box: off ✓", nr_seen_on: "the box sees it ON",
+    p_cam: "Camera not reachable{e} — the box will keep trying.",
+    p_card: "Card: room for about {n} frames, you asked for {f}. It fills up after ≈ {h}.",
+    p_batt: "Camera battery {b}% for {h} of shooting. Ignore this if the camera runs from USB power / a power bank.",
+    p_m: "Camera is not in M: exposure will drift between frames.", p_af: "Camera is in AF: in the dark it won't fire. Switch to MF.",
+    p_raw: "RAW is off: only JPEG goes to the card.",
+    shooting_n: "Shooting {d} / {f} · next in {n} s · ends ≈ {c}", failed: " · {n} failed", last_err: " — last error: {e}",
+    skipped: " · {n} slots skipped (a frame took longer than the interval)", ae_now: "Auto exposure, now {s}",
+    err_row: "×{n} {e} (frames {a}–{b})", ae_box: "Auto exposure: follow the light during the run",
+    done_n: "Done: {d} frames", stopped_at: "Stopped at {d} / {f}",
+    guess: "not picked: guess (device that never opened this page)", this_phone: "this phone", is_camera: "← camera",
+    no_ip: "no IP yet", not_conn: "not connected", no_devices: "No devices on the box's Wi-Fi yet.", list_err: "device list not reachable",
+    h_min: "{h} h {m} min",
+  },
+  ru: {
+    guided: "Мастер", manual: "Вручную", s_scene: "1. Что снимаем?", s_prep: "2. Подготовка",
+    s_length: "3. До какого времени", s_expose: "4. Кадр и тестовый снимок", s_focus: "5. Фокус", s_start: "6. Старт",
+    until: "Снимать до", place_set: "Уточнить место", place_hint: "Координаты, как копируют Карты", save: "Сохранить",
+    place_box: "Место: {c}", place_tz: "Место угадано по часовому поясу {tz} — уточни, чтобы рассвет был точным",
+    place_none: "Место неизвестно — укажи, чтобы снимать до рассвета", bad_coords: "Не понял — нужно как 48.858370, 2.294481",
+    until_why: "{l}, {d}", today: "сегодня", tomorrow: "завтра", redo: "Интервал изменился — сделай тестовый снимок заново.",
+    expose_help: "Наведи камеру и сделай тестовый снимок. Коробка измерит его и подберёт настройки под сцену; повторяй, пока не скажет, что экспозиция в порядке.",
+    test_shot: "Тестовый снимок", darker: "Темнее", brighter: "Светлее", by_hand: "Настроить вручную", aperture: "Диафрагма",
+    shutter: "Выдержка", interval_s: "Интервал, с", frames: "Кадров", start: "Запустить таймлапс",
+    stop: "Остановить таймлапс", back: "Назад", next: "Дальше", timelapse: "Таймлапс", bulb_s: "Выдержка Bulb, с",
+    network: "Сеть", network_note: "Выбери, какое устройство — камера. Коробка запомнит её MAC и найдёт камеру при любом IP.",
+    camera: "Камера", mode: "Режим", focus: "Фокус", battery: "Батарея", card: "Карта", heat: "Перегрев",
+    not_m: "не M", af: "AF", yes: "да", no: "нет", shots_left: "места на {n} кадров", overheating: "ПЕРЕГРЕВ",
+    looking: "ищу камеру…", setting: "настраиваю камеру…", shooting: "снимаю {s}…", checking: "проверяю камеру…",
+    unreachable: "коробка недоступна",
+    measured: "Яркость {m}% (цель {a}%).", exp_ok: "✓ Экспозиция в порядке.", exp_next: "Следующий тестовый снимок: {s}.",
+    exp_clipped: "Слишком темно или слишком светло, чтобы измерить, — сделай ещё один тестовый снимок.",
+    exp_short: "По рецепту светлее на {ev} EV не получится — выбери способ ниже или вытяни потом в RAW.",
+    offer_iso: "Светлее за счёт ISO {iso} (больше шума)", offer_shutter: "Светлее за счёт выдержки {t} (звёзды тянутся / больше смаза)",
+    lens: "Объектив", settings: "Настройки", scene: "Сцена", length: "Длительность",
+    plan: "{h} съёмки, {n} кадров → {v} с видео при 24 к/с", ends: "закончит ≈ в {c}",
+    focus_score: "Резкость {p}% от лучшей", focus_best: "Самый резкий ✓",
+    sure: "Вы уверены? Обычно делают иначе", keep_mine: "Да, так и задумано", use_rec: "Вернуть как советуют",
+    before: "Перед стартом", sure_start: "Точно запускаем с этими проблемами?", start_anyway: "Всё равно запустить",
+    yes_start: "Да, запускаем", cancel: "Отмена", stop_q: "Остановить таймлапс?", yes_stop: "Да, остановить", keep_shooting: "Нет, пусть снимает",
+    not_done: "Не сделано: {x}", no_test: "Экспозиция не проверена тестовым снимком.",
+    nr_on: "Шумоподавление длинной выдержки ВКЛЮЧЕНО: после каждого кадра камера снимает чёрный кадр такой же длины, и каждый кадр идёт вдвое дольше. Выключи: {p}",
+    nr_ok: "Шумоподавление длинной выдержки выключено ✓", nr_seen_off: "коробка проверила: выключено ✓", nr_seen_on: "коробка видит: ВКЛЮЧЕНО",
+    p_cam: "Камера недоступна{e} — коробка будет пытаться дальше.",
+    p_card: "Карта: места примерно на {n} кадров, а нужно {f}. Заполнится через ≈ {h}.",
+    p_batt: "Батарея камеры {b}% на {h} съёмки. Не обращай внимания, если камера питается по USB / от пауэрбанка.",
+    p_m: "Камера не в режиме M: экспозиция будет плавать.", p_af: "Камера в AF: в темноте не спустит затвор. Переключи на MF.",
+    p_raw: "RAW выключен: на карту пойдёт только JPEG.",
+    shooting_n: "Снято {d} / {f} · следующий через {n} с · закончит ≈ в {c}", failed: " · ошибок {n}", last_err: " — последняя: {e}",
+    skipped: " · пропущено слотов {n} (кадр шёл дольше интервала)", ae_now: "Автоэкспозиция, сейчас {s}",
+    err_row: "×{n} {e} (кадры {a}–{b})", ae_box: "Автоэкспозиция: подстраиваться под свет по ходу съёмки",
+    done_n: "Готово: {d} кадров", stopped_at: "Остановлено на {d} / {f}",
+    guess: "не выбрано: угадывать (устройство, не открывавшее страницу)", this_phone: "этот телефон", is_camera: "← камера",
+    no_ip: "ещё без IP", not_conn: "не подключена", no_devices: "В Wi-Fi коробки пока никого.", list_err: "список устройств недоступен",
+    h_min: "{h} ч {m} мин",
+  },
+};
+const store = (k, v) => { try { return v === undefined ? localStorage[k] : (localStorage[k] = v); } catch (e) {} };  // iOS "log in" sheet may refuse
+let lang = store("lang") || ((navigator.language || "").startsWith("ru") ? "ru" : "en");
+const t = (k, vars = {}) => M.fill(STR[lang][k] ?? STR.en[k] ?? k, vars);
+const tx = o => o ? o[lang] || o.en : "";  // a {en, ru} text from the profiles
+const hm = s => t("h_min", { h: Math.floor(s / 3600), m: Math.round(s % 3600 / 60) });
+const clock = s => new Date(Date.now() + s * 1000).toTimeString().slice(0, 5);
+function setLang(l) {
+  lang = l;
+  store("lang", l);
+  document.documentElement.lang = l;
+  document.querySelectorAll("[data-t]").forEach(e => e.textContent = t(e.dataset.t));
+  document.querySelectorAll("#lang button").forEach(b => b.classList.toggle("on", b.dataset.l == l));
+  if (cam) show(cam);
+  render(); plan(); showLapse(lapse);
+}
+document.querySelectorAll("#lang button").forEach(b => b.onclick = () => setLang(b.dataset.l));
+
+// ---- camera calls ----
+let busy = false, cam = null;
 async function call(path, label) {
   busy = true;
   document.querySelectorAll("select,button").forEach(e => e.disabled = true);
@@ -72,103 +414,62 @@ async function call(path, label) {
     if (j.ok) show(j);
     return j;
   } catch (e) {
-    $("msg").textContent = "box not reachable";
+    $("msg").textContent = t("unreachable");
   } finally {
     busy = false;
     document.querySelectorAll("select,button").forEach(e => e.disabled = false);
-    $("shot").disabled = !!lapse.running;
+    lock();
   }
 }
 
-let cam = null;  // last camera state, for the pre-start check
+const tStr = s => M.SHUTTERS.reduce((b, x) => Math.abs(Math.log(M.seconds(x) / s)) < Math.abs(Math.log(M.seconds(b) / s)) ? x : b);
+const shutterLabel = s => s == "bulb" ? "Bulb" : s.includes("/") ? s : s + "″";
+function options(sel, values, label, current) {
+  sel.replaceChildren(...values.map(v => new Option(label(v), v)));
+  if (current !== undefined) sel.value = current;
+}
+options($("shutter"), ["bulb", ...M.SHUTTERS], shutterLabel);
+options($("wT"), M.SHUTTERS, shutterLabel);
+
 function show(j) {
   cam = j;
   const rows = [
-    ["Camera", j.camera],
-    ["Mode", j.manual ? "M" : "not M — set the dial to M", !j.manual],
-    ["Focus", j.mf ? "MF" : "AF — switch to MF, AF won't fire in the dark", !j.mf],
-    ["RAW", j.raw ? "yes" : "no", !j.raw],
-    ["Aperture", "f/" + j.aperture],
-    ["Battery", j.battery + "%", j.battery >= 0 && j.battery < 20],
-    ["Card", j.shots + " shots left", j.shots >= 0 && j.shots < 100],
+    [t("camera"), j.camera],
+    [t("mode"), j.manual ? "M" : t("not_m"), !j.manual],
+    [t("focus"), j.mf ? "MF" : t("af"), !j.mf],
+    ["RAW", j.raw ? t("yes") : t("no"), !j.raw],
+    [t("aperture"), "f/" + j.aperture],
+    [t("battery"), j.battery + "%", j.battery >= 0 && j.battery < 20],
+    [t("card"), t("shots_left", { n: j.shots }), j.shots >= 0 && j.shots < 100],
   ];
-  if (j.overheat) rows.push(["Heat", "OVERHEATING", true]);
-  const dl = $("state");
-  dl.replaceChildren();
-  for (const [k, v, warn] of rows) {
-    const dt = document.createElement("dt"), dd = document.createElement("dd");
-    dt.textContent = k;
-    dd.textContent = v;
-    if (warn) dd.className = "warn";
-    dl.append(dt, dd);
-  }
-  $("iso").replaceChildren(...[0, ...j.isos.filter(v => v > 0)].map(v => new Option(v ? v : "Auto", v ? v : "auto")));
-  $("iso").value = j.iso ? j.iso : "auto";
-  // nearest listed shutter speed
-  let best = SHUTTERS[0];
-  for (const s of SHUTTERS) {
-    const d = x => x == 0 || j.shutter == 0 ? (x == j.shutter ? 0 : 99) : Math.abs(Math.log(x / j.shutter));
-    if (d(seconds(s)) < d(seconds(best))) best = s;
-  }
-  $("shutter").value = best;
-  $("bulbrow").hidden = best != "bulb";
+  if (j.overheat) rows.push([t("heat"), t("overheating"), true]);
+  $("state").replaceChildren(...rows.flatMap(([k, v, warn]) => [
+    Object.assign(document.createElement("dt"), { textContent: k }),
+    Object.assign(document.createElement("dd"), { textContent: v, className: warn ? "warn" : "" })]));
+  const isos = j.isos.filter(v => v > 0);
+  options($("iso"), ["auto", ...isos], v => v == "auto" ? "Auto" : v, j.iso ? j.iso : "auto");
+  options($("wIso"), isos, v => v);
+  options($("aperture"), j.apertures || [], v => "f/" + v, j.aperture);
+  options($("wF"), j.apertures || [], v => "f/" + v);
+  $("shutter").value = j.shutter == 0 ? "bulb" : tStr(j.shutter);
+  $("bulbrow").hidden = $("shutter").value != "bulb";
+  syncHand();
 }
 
-$("iso").onchange = e => call("iso?v=" + e.target.value, "setting ISO…");
-$("shutter").onchange = e => call("shutter?v=" + encodeURIComponent(e.target.value), "setting shutter…");
+$("iso").onchange = e => call("iso?v=" + e.target.value, t("setting"));
+$("shutter").onchange = e => call("shutter?v=" + encodeURIComponent(e.target.value), t("setting"));
+$("aperture").onchange = e => call("aperture?v=" + e.target.value, t("setting"));
 $("shot").onclick = async () => {
   const bulb = $("shutter").value == "bulb" ? +$("bulb").value : 0;
-  const j = await call("capture?v=" + bulb, "shooting…" + (bulb ? ` ${bulb} s` : ""));
-  if (j && j.ok) $("frame").src = "/frame.jpg?" + Date.now();
+  const j = await call("capture?v=" + bulb, t("shooting", { s: bulb ? bulb + " s" : "" }));
+  if (j && j.ok) { $("frame").src = "/frame.jpg?" + Date.now(); $("frame").hidden = false; }
 };
 
-// ---- timelapse: the box shoots on its own; the page starts, stops and watches ----
-const hm = s => `${Math.floor(s / 3600)} h ${Math.round(s % 3600 / 60)} min`;
-const clock = s => new Date(Date.now() + s * 1000).toTimeString().slice(0, 5);
-function plan() {
-  const every = +$("every").value, n = +$("count").value;
-  $("plan").textContent = every > 0 && n > 0 ? `${hm(every * n)} of shooting → ${(n / 24).toFixed(0)} s of video at 24 fps` : "";
-}
-$("every").oninput = $("count").oninput = plan;
-plan();
-
-let lapse = { running: 0, done: -1 };
-function showLapse(j) {
-  if (!j.ok) { $("lapse").textContent = j.error; return; }
-  if (j.done != lapse.done && j.done > 0) $("frame").src = "/frame.jpg?" + j.done;  // newest frame
-  lapse = j;
-  $("go").textContent = j.running ? "Stop timelapse" : "Start timelapse";
-  $("every").disabled = $("count").disabled = $("shot").disabled = !!j.running;
-  if (j.running) {
-    $("every").value = j.interval; $("count").value = j.frames; plan();
-    const left = (j.frames - j.done - 1) * j.interval + j.next;
-    $("lapse").textContent = `Shooting ${j.done} / ${j.frames} · next in ${Math.ceil(j.next)} s · ends ≈ ${clock(left)}` +
-      (j.fails ? ` · ${j.fails} failed` : "") + (j.error ? ` — last error: ${j.error}` : "");
-  } else {
-    $("lapse").textContent = j.done && j.done >= j.frames ? `Done: ${j.done} frames` + (j.fails ? `, ${j.fails} failed` : "")
-      : j.done ? `Stopped at ${j.done} / ${j.frames}` : "";
-  }
-}
-const loadLapse = async () => { try { showLapse(await (await fetch("/api/lapse", { cache: "no-store" })).json()); } catch (e) {} };
-const sendLapse = async v => showLapse(await (await fetch("/api/lapse?v=" + v, { method: "POST" })).json());
-
-// Pre-start check: warns, never blocks. Problems -> big banner -> "Start anyway" -> "Sure?" -> start.
-function problems(j, frames, seconds) {
-  if (!j || !j.ok) return ["Camera not reachable" + (j && j.error ? `: ${j.error}` : "") + " — the box will keep trying."];
-  const p = [];
-  if (j.shots >= 0 && j.shots < frames)
-    p.push(`Card: room for about ${j.shots} frames, you asked for ${frames}. It fills up after ≈ ${hm(j.shots / frames * seconds)}.`);
-  if (j.battery >= 0 && j.battery < 30)
-    p.push(`Camera battery ${j.battery}% for ${hm(seconds)} of shooting. Ignore this if the camera runs from USB power / a power bank.`);
-  if (!j.manual) p.push("Camera is not in M: exposure will drift between frames.");
-  if (!j.mf) p.push("Camera is in AF: in the dark it won't fire. Switch to MF.");
-  if (!j.raw) p.push("RAW is off: only JPEG goes to the card.");
-  return p;
-}
+// ---- banners: warn, never block ----
 function ask(title, list, yes, no) {
   return new Promise(done => {
     $("checkTitle").textContent = title;
-    $("checkList").replaceChildren(...list.map(t => Object.assign(document.createElement("li"), { textContent: t })));
+    $("checkList").replaceChildren(...list.map(x => Object.assign(document.createElement("li"), { textContent: x })));
     $("checkList").hidden = !list.length;
     $("checkYes").textContent = yes;
     $("checkNo").textContent = no;
@@ -177,25 +478,329 @@ function ask(title, list, yes, no) {
     $("checkNo").onclick = () => { $("check").hidden = true; done(false); };
   });
 }
-$("go").onclick = async () => {
-  if (lapse.running) {
-    if (await ask("Stop the timelapse?", [], "Yes, stop", "No, keep shooting")) sendLapse("stop");
-    return;
+
+// ---- timelapse run (shared by both modes) ----
+let lapse = { running: 0, done: -1 };
+function showLapse(j) {
+  if (!j || !j.ok) { if (j && j.error) $("lapse").textContent = j.error; return; }
+  if (j.done != lapse.done && j.done > 0) { $("frame").src = "/frame.jpg?" + j.done; $("frame").hidden = false; }
+  lapse = j;
+  $("stop").hidden = !j.running;
+  lock();
+  const tail = (j.fails ? t("failed", { n: j.fails }) : "") + (j.skipped ? t("skipped", { n: j.skipped }) : "");
+  if (j.running) {
+    const left = (j.frames - j.done - 1) * j.interval + j.next;
+    $("lapse").textContent = t("shooting_n", { d: j.done, f: j.frames, n: Math.ceil(j.next), c: clock(left) }) + tail +
+      (j.error ? t("last_err", { e: j.error }) : "") +
+      (j.ae && j.t > 0 ? "\n" + t("ae_now", { s: `${M.fmtT(j.t)} · ISO ${j.iso}` }) : "");
+  } else {
+    $("lapse").textContent = j.done && j.done >= j.frames ? t("done_n", { d: j.done }) + tail
+      : j.done ? t("stopped_at", { d: j.done, f: j.frames }) + tail : "";
   }
-  const every = +$("every").value, frames = Math.round(+$("count").value);
-  const bulb = $("shutter").value == "bulb" ? +$("bulb").value : 0;
-  const j = await call("state", "checking the camera…");
-  const p = problems(j || cam, frames, every * frames);
-  if (p.length) {
+  $("lapseErrs").replaceChildren(...(j.errors || []).map(r => Object.assign(document.createElement("li"),
+    { textContent: t("err_row", { n: r.n, e: r.e, a: r.first, b: r.last }) })));
+}
+function lock() {  // while a run goes: no test shots, no new start
+  const r = !!lapse.running;
+  for (const id of ["shot", "go", "wShot", "wFocusShot", "wGo", "every", "count"]) $(id).disabled = r;
+}
+const loadLapse = async () => { try { showLapse(await (await fetch("/api/lapse", { cache: "no-store" })).json()); } catch (e) {} };
+const sendLapse = async v => showLapse(await (await fetch("/api/lapse?v=" + v, { method: "POST" })).json());
+$("stop").onclick = async () => { if (await ask(t("stop_q"), [], t("yes_stop"), t("keep_shooting"))) sendLapse("stop"); };
+
+function problems(j, frames, secs) {
+  if (!j || !j.ok) return [t("p_cam", { e: j && j.error ? ": " + j.error : "" })];
+  const p = [];
+  if (j.shots >= 0 && j.shots < frames) p.push(t("p_card", { n: j.shots, f: frames, h: hm(j.shots / frames * secs) }));
+  if (j.battery >= 0 && j.battery < 30) p.push(t("p_batt", { b: j.battery, h: hm(secs) }));
+  if (!j.manual) p.push(t("p_m"));
+  if (!j.mf) p.push(t("p_af"));
+  if (!j.raw) p.push(t("p_raw"));
+  return p;
+}
+// extra: what the guided mode knows is missing (unticked prep, no test shot)
+// ae: auto exposure limits {top, smin, smax, imin, imax} around the settings s, or null
+const aeArg = (a, s) => a ? `,${a.top ? 1 : 0},${+Math.min(a.smin, s.t).toPrecision(3)},${+Math.max(a.smax, s.t).toPrecision(3)},` +
+  `${Math.min(a.imin, s.iso)},${Math.max(a.imax, s.iso)}` : "";
+async function startLapse(every, frames, bulb, extra = [], ae = "") {
+  const j = await call("state", t("checking"));
+  const p = [...extra, ...problems(j || cam, frames, every * frames)];
+  if (p.length)
     for (;;) {
-      if (!await ask("Before you start", p, "Start anyway", "Cancel")) return;
-      if (await ask("Sure? Start with these problems?", p, "Yes, start", "Back")) break;
+      if (!await ask(t("before"), p, t("start_anyway"), t("cancel"))) return false;
+      if (await ask(t("sure_start"), p, t("yes_start"), t("back"))) break;
     }
-  }
-  sendLapse(`${every},${frames},${bulb}`);
+  await sendLapse(`${every},${frames},${bulb}${ae}`);
+  return true;
+}
+
+// manual mode
+function plan() {
+  const every = +$("every").value, n = +$("count").value;
+  $("plan").textContent = every > 0 && n > 0 ? t("plan", { h: hm(every * n), n, v: Math.round(n / 24) }) : "";
+}
+$("every").oninput = $("count").oninput = plan;
+$("go").onclick = () => {
+  const every = +$("every").value, bulb = $("shutter").value == "bulb" ? +$("bulb").value : 0;
+  const isos = cam ? cam.isos.filter(v => v > 0) : [];  // limits: the whole shutter range that fits the interval
+  const on = $("ae").checked && !bulb && cam && cam.iso > 0 && isos.length && P;
+  const ae = on ? aeArg({ top: false, smin: 1 / 4000, smax: Math.min(30, every - 2), imin: Math.min(...isos),
+                          imax: Math.min(Math.max(...isos), camP().iso.good) }, { t: cam.shutter, iso: cam.iso }) : "";
+  startLapse(every, Math.round(+$("count").value), bulb, [], ae);
 };
 
-// who is on the box's Wi-Fi; a radio picks the camera (saved on the box by MAC)
+// ---- guided mode: scene -> prep -> until when + interval -> test shot -> focus -> start ----
+// The interval comes before the exposure: it limits the shutter. Changing it later means a new test shot.
+let P = null;  // profiles.json
+const W = { step: 0, scene: null, checks: {}, offset: 0, m: null, rec: null, lens: null, accepted: new Set(), focusBest: 0,
+            every: 0, until: 0, untilAuto: true, place: null, redo: false };
+const camP = () => Object.values(P.cameras)[0];  // ponytail: one camera driver, one camera profile
+const lens = () => W.lens || M.lensFor(P, 0, cam && cam.apertures && cam.apertures.length ? Math.min(...cam.apertures) : 0);
+const whyVars = () => {
+  const L = M.limits(W.scene, camP(), lens(), 0);
+  return { npf: Math.round(L.npf), iso: L.imax, f: L.f };
+};
+const settingsText = s => `f/${s.f} · ${M.fmtT(s.t)} · ISO ${s.iso}`;
+
+function render() {
+  if (!P) return;
+  document.querySelectorAll("[data-step]").forEach(e => e.hidden = +e.dataset.step != W.step);
+  nav();
+  if (W.step == 0) {
+    $("scenes").replaceChildren(...P.scenes.map(s => {
+      const b = document.createElement("button");
+      b.className = "card" + (W.scene == s ? " on" : "");
+      b.append(Object.assign(document.createElement("b"), { textContent: tx(s.name) }), tx(s.about));
+      b.onclick = () => pickScene(s);
+      return b;
+    }));
+  }
+  if (W.step == 1)
+    $("checks").replaceChildren(...W.scene.checklist.map(id => {
+      const l = document.createElement("label"), c = document.createElement("input"), d = document.createElement("span");
+      c.type = "checkbox"; c.checked = !!W.checks[id];
+      c.onchange = () => W.checks[id] = c.checked;
+      d.textContent = checkText(id);
+      const where = camP().menu && camP().menu[id], seen = id == "nr_off" && W.nr;
+      if (where || seen) d.append(Object.assign(document.createElement("div"), { className: seen == "on" ? "warn" : "note",
+        textContent: [where && tx(where), seen && t(seen == "on" ? "nr_seen_on" : "nr_seen_off")].filter(Boolean).join(" · ") }));
+      l.append(c, d);
+      return l;
+    }));
+  if (W.step == 2) { if (W.untilAuto) W.until = defaultUntil(); $("wEvery").value = W.every; showLength(); }
+  if (W.step == 3) showExpo();
+  if (W.step == 4) $("wFocusHelp").textContent = tx(W.scene.focus);
+  if (W.step == 5) summary();
+}
+function nav() {  // hidden, not disabled: call() re-enables every button
+  $("wBack").hidden = W.step == 0;
+  $("wNext").hidden = W.step == 0 || W.step == 5 || (W.step == 3 && !W.m);  // no going on without a test shot
+}
+const checkText = id => tx(P.checklist[id]);
+const nrPath = () => tx(camP().menu && camP().menu.nr_off) || checkText("nr_off");
+function pickScene(s) {
+  if (W.scene != s) {
+    Object.assign(W, { scene: s, offset: 0, m: null, rec: null, shot: null, accepted: new Set(), focusBest: 0, untilAuto: true, redo: false,
+                       every: 0 });
+    W.every = s.interval == "auto" ? Math.ceil(startSettings().t + (s.shutter.gap || 2)) : s.interval;
+  }
+  W.step = 1;
+  render();
+}
+$("wBack").onclick = () => { W.step--; render(); };
+$("wNext").onclick = () => { W.step++; render(); };
+$("tabGuided").onclick = () => tab(true);
+$("tabManual").onclick = () => tab(false);
+function tab(g) {
+  $("guided").hidden = !g; $("manual").hidden = g;
+  $("tabGuided").className = g ? "on" : "alt"; $("tabManual").className = g ? "alt" : "on";
+}
+
+function startSettings() {
+  const s = W.scene.start, L = M.limits(W.scene, camP(), lens(), W.every);
+  const f = s.f == "stars" || s.f == "sweet" ? L.f : s.f;
+  const fs = cam && cam.apertures && cam.apertures.length ? cam.apertures : [f];
+  const ts = M.SHUTTERS.map(M.seconds);  // the scene's start, kept inside its own limits (NPF for this lens)
+  return { f: M.nearest(fs, f), t: M.nearest(ts, Math.min(s.shutter, L.smax), L.smax), iso: s.iso };
+}
+async function apply(s) {
+  if (cam && cam.apertures && cam.apertures.length) {
+    const j = await call("aperture?v=" + s.f, t("setting"));
+    if (!j || !j.ok) return false;
+  }
+  let j = await call("shutter?v=" + encodeURIComponent(tStr(s.t)), t("setting"));
+  if (!j || !j.ok) return false;
+  j = await call("iso?v=" + s.iso, t("setting"));
+  return !!(j && j.ok);
+}
+async function shoot(s) {  // apply settings, shoot, fetch the frame; -> {img, exif} or null
+  if (!await apply(s)) return null;
+  const j = await call("capture?v=0", t("shooting", { s: M.fmtT(s.t) }));
+  if (!j || !j.ok) return null;
+  const nr = M.nrOn(s.t, j.busy);  // the camera can't tell us over Wi-Fi; its timing can
+  if (nr !== null) { W.nr = nr ? "on" : "off"; W.checks.nr_off = !nr; }
+  const buf = await (await fetch("/frame.jpg?" + Date.now())).arrayBuffer();
+  const img = new Image();
+  img.src = URL.createObjectURL(new Blob([buf], { type: "image/jpeg" }));
+  await img.decode();
+  return { img, exif: M.exif(buf) };
+}
+function pixels(img, sx, sy, w, h, ow, oh) {
+  const c = document.createElement("canvas");
+  c.width = ow; c.height = oh;
+  const g = c.getContext("2d");
+  g.drawImage(img, sx, sy, w, h, 0, 0, ow, oh);
+  return { c, px: g.getImageData(0, 0, ow, oh).data };
+}
+
+$("wShot").onclick = async () => {
+  const s = W.rec || startSettings();
+  const r = await shoot(s);
+  if (!r) return;
+  const e = r.exif, w = 160, h = Math.round(160 * r.img.naturalHeight / r.img.naturalWidth);
+  if (e.focal && cam.apertures && cam.apertures.length) W.lens = M.lensFor(P, e.focal, Math.min(...cam.apertures));
+  W.m = { t: e.t || s.t, iso: e.iso || s.iso, f: e.f || s.f,
+          median: M.median(pixels(r.img, 0, 0, r.img.naturalWidth, r.img.naturalHeight, w, h).px, w, h, W.scene.region) };
+  W.shot = s;
+  $("wFrame").src = r.img.src; $("wFrame").hidden = false;
+  recompute();
+};
+function recompute() {
+  W.rec = M.expose(W.scene, camP(), lens(), W.m, { offset: W.offset, isos: cam.isos.filter(v => v > 0), apertures: cam.apertures,
+                                                    interval: W.every });
+  W.redo = false;
+  showExpo();
+  nav();
+}
+function showExpo() {
+  const r = W.rec, out = [];
+  if (W.redo && !W.m) out.push(t("redo"));
+  if (W.m) out.push(t("measured", { m: Math.round(W.m.median * 100), a: Math.round(W.scene.target * 100) }));
+  if (r) {
+    const same = W.shot && r.t == W.shot.t && r.iso == W.shot.iso && r.f == W.shot.f;
+    out.push(r.clipped ? t("exp_clipped") : same || Math.abs(r.delta) < 0.35 ? t("exp_ok") : t("exp_next", { s: settingsText(r) }));
+    if (r.short > 0.4 && !r.clipped) out.push(t("exp_short", { ev: r.short.toFixed(1) }));
+  }
+  if (W.nr == "on") out.push(t("nr_on", { p: nrPath() }));
+  else if (W.nr == "off" && W.scene.checklist.includes("nr_off")) out.push(t("nr_ok"));
+  $("wExpo").textContent = out.join(" ");
+  $("wExpo").className = W.nr == "on" ? "warn" : "";
+  $("wOffers").replaceChildren(...(r && !r.clipped ? r.offers : []).map(o => {
+    const b = document.createElement("button");
+    b.className = "alt";
+    b.textContent = o.why == "iso" ? t("offer_iso", { iso: o.iso }) : t("offer_shutter", { t: M.fmtT(o.t) });
+    b.onclick = () => { W.accepted.add(o.why); W.rec = { ...r, ...o, offers: [] }; showExpo(); syncHand(); };
+    return b;
+  }));
+  syncHand();
+}
+function syncHand() {  // the "by hand" selects always show what the next shot will use
+  const s = W.rec || (W.scene && P && startSettings());
+  if (!s) return;
+  $("wF").value = s.f; $("wT").value = tStr(s.t); $("wIso").value = s.iso;
+}
+$("wDarker").onclick = () => { W.offset -= 2 / 3; if (W.m) recompute(); };
+$("wBrighter").onclick = () => { W.offset += 2 / 3; if (W.m) recompute(); };
+
+// a hand-picked value outside the recipe: explain why, the user decides
+async function sure(keys) {
+  const fresh = keys.filter(k => !W.accepted.has(k));
+  if (!fresh.length) return true;
+  const ok = await ask(t("sure"), fresh.map(k => M.fill(tx(W.scene.why[k]), whyVars())), t("keep_mine"), t("use_rec"));
+  if (ok) fresh.forEach(k => W.accepted.add(k));
+  return ok;
+}
+for (const id of ["wF", "wT", "wIso"]) $(id).onchange = async () => {
+  const s = { ...(W.rec || startSettings()), f: +$("wF").value || (W.rec || startSettings()).f, t: M.seconds($("wT").value), iso: +$("wIso").value };
+  if (await sure(M.checks(W.scene, camP(), lens(), s, W.every))) W.rec = { ...s, offers: [], delta: 0, short: 0 };
+  syncHand(); showExpo();
+};
+
+$("wFocusShot").onclick = async () => {
+  const r = await shoot(W.rec || startSettings());
+  if (!r) return;
+  const img = r.img, cw = Math.round(img.naturalWidth / 4), ch = Math.round(img.naturalHeight / 4);
+  const { c, px } = pixels(img, (img.naturalWidth - cw) / 2, (img.naturalHeight - ch) / 2, cw, ch, cw, ch);  // centre, 1:1
+  const score = M.sharpness(px, cw, ch);
+  W.focusBest = Math.max(W.focusBest, score);
+  const crop = $("wCrop");
+  crop.width = cw; crop.height = ch; crop.getContext("2d").drawImage(c, 0, 0); crop.hidden = false;
+  const p = Math.round(100 * score / W.focusBest);
+  $("wScore").textContent = p >= 100 ? t("focus_best") : t("focus_score", { p });
+  $("wBar").style.width = p + "%";
+};
+
+const frames = () => Math.max(1, Math.round((W.until - Date.now()) / 1000 / W.every));
+const lengthText = () => t("plan", { h: hm((W.until - Date.now()) / 1000), n: frames(), v: Math.round(frames() / 24) });
+function defaultUntil() {  // night scenes: the next dawn at this place; else (or unknown place) a few hours from now
+  const u = W.scene.until, now = Date.now();
+  const dawn = !u.hours && W.place && M.nextDawn(now, W.place.lat, W.place.lon, u.sun);
+  return dawn ? dawn + (u.plus_h || 0) * 3600e3 : now + (u.hours || 4) * 3600e3;
+}
+function showLength() {
+  const p = W.place, end = new Date(W.until);
+  $("wPlace").textContent = !p ? t("place_none") : p.tz ? t("place_tz", { tz: p.tz })
+    : t("place_box", { c: `${p.lat.toFixed(4)}, ${p.lon.toFixed(4)}` });
+  $("wUntil").value = end.toTimeString().slice(0, 5);
+  const day = end.toDateString() == new Date().toDateString() ? t("today") : t("tomorrow");
+  $("wUntilWhy").textContent = W.untilAuto ? t("until_why", { l: tx(W.scene.until.label), d: day }) : day;
+  $("wPlan").textContent = W.every > 0 ? lengthText() : "";
+}
+$("wUntil").onchange = () => {  // the next time this clock time comes
+  const [h, m] = $("wUntil").value.split(":").map(Number), d = new Date();
+  d.setHours(h, m, 0, 0);
+  if (d <= Date.now()) d.setDate(d.getDate() + 1);
+  W.until = +d; W.untilAuto = false;
+  showLength();
+};
+$("wEvery").onchange = async () => {
+  const every = +$("wEvery").value;
+  if (!(every > 0) || every == W.every) return void ($("wEvery").value = W.every);
+  const L = M.limits(W.scene, camP(), lens(), 0);
+  if (every < L.smin + L.gap && !await sure(["interval"])) return void ($("wEvery").value = W.every);
+  W.every = every;
+  if (W.m) Object.assign(W, { m: null, rec: null, shot: null, redo: true });  // the exposure was for the old interval
+  showLength();
+};
+async function loadPlace() {  // saved on the box, else the main city of the phone's time zone
+  try {
+    const j = await (await fetch("/api/place", { cache: "no-store" })).json();
+    if (j.lat != null) return void (W.place = { lat: j.lat, lon: j.lon });
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone, c = tz && (await (await fetch("/tz.json")).json())[tz];
+    if (c) W.place = { lat: c[0], lon: c[1], tz };
+  } catch (e) {}
+}
+$("wPlaceSave").onclick = async () => {
+  const c = M.coords($("wCoords").value);
+  if (!c) return void ($("msg").textContent = t("bad_coords"));
+  const j = await (await fetch(`/api/place?v=${c.lat},${c.lon}`, { method: "POST" })).json();
+  if (!j.ok) return void ($("msg").textContent = j.error);
+  $("msg").textContent = "";
+  W.place = { lat: j.lat, lon: j.lon };
+  $("wPlaceBox").open = false;
+  if (W.untilAuto) W.until = defaultUntil();
+  showLength();
+};
+
+function summary() {
+  const s = W.rec || startSettings();
+  const rows = [[t("scene"), tx(W.scene.name)], [t("lens"), lens().name], [t("settings"), settingsText(s)],
+    [t("interval_s"), W.every], [t("until"), new Date(W.until).toTimeString().slice(0, 5)], [t("length"), lengthText()]];
+  $("wSummary").replaceChildren(...rows.flatMap(([k, v]) => [
+    Object.assign(document.createElement("dt"), { textContent: k }), Object.assign(document.createElement("dd"), { textContent: v })]));
+}
+$("wGo").onclick = async () => {
+  const s = W.rec || startSettings(), n = frames();  // counted now: the end time is fixed, not the length
+  const extra = W.scene.checklist.filter(id => !W.checks[id] && !(id == "nr_off" && W.nr == "on"))
+    .map(id => t("not_done", { x: checkText(id) }));
+  if (W.nr == "on") extra.unshift(t("nr_on", { p: nrPath() }));
+  if (!W.m) extra.push(t("no_test"));
+  if (!await apply(s)) return;
+  const L = M.limits(W.scene, camP(), lens(), W.every);
+  await startLapse(W.every, n, 0, extra, aeArg({ top: W.scene.region == "top", ...L }, s));
+};
+
+// ---- who is on the box's Wi-Fi; a radio picks the camera (saved on the box by MAC) ----
 function showClients(j) {
   const box = $("clients");
   box.replaceChildren();
@@ -204,28 +809,31 @@ function showClients(j) {
     r.type = "radio"; r.name = "cam"; r.value = value; r.checked = checked;
     r.onchange = async () => {
       const k = await (await fetch("/api/camera?v=" + value, { method: "POST" })).json();
-      if (k.ok) { showClients(k); call("state", "looking for the camera…"); }
+      if (k.ok) { showClients(k); call("state", t("looking")); }
       else $("msg").textContent = k.error;
     };
     l.append(r, text);
     box.append(l);
   };
-  row("none", "not picked: guess (device that never opened this page)", !j.picked);
+  row("none", t("guess"), !j.picked);
   for (const c of j.clients)
-    row(c.mac.replaceAll(":", ""), `${c.mac}  ${c.ip == "0.0.0.0" ? "no IP yet" : c.ip}${c.me ? "  this phone" : ""}${c.camera ? "  ← camera" : ""}`, c.mac == j.picked);
+    row(c.mac.replaceAll(":", ""), `${c.mac}  ${c.ip == "0.0.0.0" ? t("no_ip") : c.ip}${c.me ? "  " + t("this_phone") : ""}${c.camera ? "  " + t("is_camera") : ""}`, c.mac == j.picked);
   if (j.picked && !j.clients.some(c => c.mac == j.picked))
-    row(j.picked.replaceAll(":", ""), `${j.picked}  not connected  ← camera`, true);
-  if (!j.clients.length) box.append("No devices on the box's Wi-Fi yet.");
+    row(j.picked.replaceAll(":", ""), `${j.picked}  ${t("not_conn")}  ${t("is_camera")}`, true);
+  if (!j.clients.length) box.append(t("no_devices"));
 }
 const loadClients = async () => {
   try { showClients(await (await fetch("/api/clients", { cache: "no-store" })).json()); }
-  catch (e) { $("clients").textContent = "device list not reachable: " + e; }
+  catch (e) { $("clients").textContent = t("list_err") + ": " + e; }
 };
 
 fetch("/api/time?v=" + Date.now(), { method: "POST" });  // the box has no clock of its own
+Promise.all([fetch("/profiles.json").then(r => r.json()), loadPlace()]).then(([p]) => { P = p; render(); });
+setLang(lang);
+tab(true);
 loadClients(); loadLapse();
 setInterval(() => { loadClients(); loadLapse(); }, 3000);  // no camera traffic, so also inside the iOS "log in" sheet
-call("state", "looking for the camera…");
+call("state", t("looking"));
 setInterval(() => { if (!busy && !document.hidden) call("state"); }, 5000);
 </script>
 </html>

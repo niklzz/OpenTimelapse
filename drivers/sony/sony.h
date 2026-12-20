@@ -31,6 +31,7 @@ public:
     bool read(CameraState& s) override;
     bool set_iso(int iso) override;
     bool set_shutter(double seconds) override;
+    bool set_aperture(double f) override;
     bool capture(double bulb_s, Frame* out) override;
 
 private:

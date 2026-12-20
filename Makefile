@@ -13,8 +13,14 @@ build/test_sony: drivers/sony/test_props.cpp $(DRIVERS) $(HDRS)
 	@mkdir -p build
 	$(CXX) $(CXXFLAGS) -UNDEBUG -o $@ drivers/sony/test_props.cpp $(DRIVERS)
 
-test: build/test_sony
+build/test_exposure: core/test_exposure.cpp core/exposure.h
+	@mkdir -p build
+	$(CXX) $(CXXFLAGS) -o $@ core/test_exposure.cpp
+
+test: build/test_sony build/test_exposure
 	./build/test_sony
+	./build/test_exposure
+	node platform/esp32/test_math.mjs
 
 clean:
 	rm -rf build
